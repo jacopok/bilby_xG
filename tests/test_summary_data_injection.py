@@ -88,10 +88,15 @@ def test_noise_realisation_is_fixed_by_the_seed_alone():
             assert not np.allclose(c.summary_data[ifo.name]["a0"][mode], expected)
 
 
-def test_noise_statistics():
+def test_noise_statistics(monkeypatch):
     """Over noise realisations, ln L(x) = <x|s> - <x|x>/2 + Re<x|n> with
     Re<x|n> ~ N(0, <x|x>) and Cov(Re<x|n>, Re<y|n>) = Re<x|y>; and
-    ln L(s) + ln L_noise = -<n|n>/2, which the noise ln L leaves out."""
+    ln L(s) + ln L_noise = -<n|n>/2, which the noise ln L leaves out. The
+    modes over the whole band (no drop-off: above it a mode is left out of
+    ln L, not of the noise ln L, and the identity is off by ~1e-3 <s|s>)."""
+    import bilby_xG.likelihood
+    monkeypatch.setattr(bilby_xG.likelihood, "FIDUCIAL_DROP_OFF", 0.0)
+    monkeypatch.setattr(bilby_xG.likelihood, "FIDUCIAL_BIN_FALL", 0.0)
     likelihood = _likelihood()
     exact = SummaryDataInjection(_waveform_generator(), INJECTION, START_TIME, FMIN, FMAX,
                                  noise=False)
@@ -363,3 +368,100 @@ def test_quadrature_needs_an_injection():
     with pytest.raises(ValueError, match="summary_data_quadrature"):
         Likelihood(interferometers=ifos, waveform_generator=wfg, fiducial_parameters=INJECTION,
                    epsilon=0.05, time_reference="geocent", summary_data_quadrature=True)
+
+
+def test_fiducial_drop_off_index():
+    """The last frequency where the amplitude is at least FIDUCIAL_DROP_OFF of
+    its maximum over the octave below: none before the end for an inspiral,
+    in the taper for a tapered one."""
+    from bilby_xG.likelihood import FIDUCIAL_DROP_OFF, fiducial_drop_off_index
+    f = np.linspace(20.0, 1000.0, 4000)
+    inspiral = f ** (-7 / 6)
+    assert fiducial_drop_off_index(f, inspiral) == len(f) - 1
+    tapered = inspiral * np.clip((900 - f) / 100, 0, 1) ** 4  # to zero over 800-900 Hz
+    i = fiducial_drop_off_index(f, tapered)
+    assert 800 < f[i] < 900
+
+    def octave_max(j):
+        return tapered[np.searchsorted(f, f[j] / 2):j + 1].max()
+    assert tapered[i] >= FIDUCIAL_DROP_OFF * octave_max(i)
+    assert tapered[i + 1] < FIDUCIAL_DROP_OFF * octave_max(i + 1)
+    assert fiducial_drop_off_index(f, np.zeros_like(f)) is None
+
+
+def _tapered_bns_likelihood(fiducial, **kwargs):
+    """IMRPhenomPv2_NRTidal from 300 Hz (a short signal): its taper after merger
+    switches the waveform off inside the band, the earlier the larger the tides."""
+    from bilby_xG.source import lal_binary_neutron_star_relative_binning_individual_modes
+    duration, sampling_frequency, fmin, fmax = 4, 8192, 300.0, 4096.0
+    wfg = WaveformGenerator(
+        duration=duration, sampling_frequency=sampling_frequency,
+        frequency_domain_source_model=lal_binary_neutron_star_relative_binning_individual_modes,
+        parameter_conversion=bilby.gw.conversion.convert_to_lal_binary_neutron_star_parameters,
+        waveform_arguments=dict(
+            waveform_approximant="IMRPhenomPv2_NRTidal", reference_frequency=fmin,
+            minimum_frequency=fmin, maximum_frequency=fmax, mode_array=[[2, 2]]))
+    injection = SummaryDataInjection(wfg, fiducial, fiducial["geocent_time"] + 2 - duration,
+                                     fmin, fmax, noise=False)
+    return Likelihood(
+        interferometers=InterferometerList(["ET-EMR"]), waveform_generator=wfg,
+        fiducial_parameters=fiducial, epsilon=0.05, time_reference="geocent",
+        injection=injection, **kwargs)
+
+
+BNS_FIDUCIAL = dict(
+    mass_1=1.5, mass_2=1.2, chi_1=0.0, chi_2=0.0, lambda_1=0.5, lambda_2=1700.0,
+    luminosity_distance=40.0, theta_jn=0.4, psi=0.3, phase=1.0,
+    geocent_time=1187008882.4, ra=3.4, dec=-0.4, fiducial=0)
+# small tides: merges, and is switched off, later than the fiducial
+BNS_TEMPLATE = dict(BNS_FIDUCIAL, lambda_1=200.0, lambda_2=400.0)
+
+
+def test_fiducial_drop_off_edges_and_bin_check(monkeypatch):
+    """A fiducial switched off in the band (IMRPhenomPv2_NRTidal's taper, large
+    tides): a bin edge at its drop-off and its fiducial infinite above it (the
+    ratio zero), so every bin passes check_fiducial_bins and ln L of a template
+    switched off later is the exact one over the band below the drop-off.
+    Without the drop-off the check fails at the taper; unchecked, ln L is off by
+    thousands here (by 1e9 in the GW170817 run of IMRPhenomPv2_NRTidal with the
+    sky fixed)."""
+    import bilby_xG.likelihood
+    likelihood = _tapered_bns_likelihood(BNS_FIDUCIAL)
+    (frequency,) = likelihood.fiducial_drop_off_frequencies.values()
+    edges = likelihood.bin_freqs
+    assert frequency in edges
+    for points in likelihood.per_detector_per_mode_fiducial_waveform_points.values():
+        assert np.isinf(points["2,2"][edges > frequency]).all()
+        assert np.isfinite(points["2,2"][edges <= frequency]).all()
+    fiducial_log_l = _log_likelihood_ratio(likelihood, BNS_FIDUCIAL)  # <s|s> / 2
+    log_l = _log_likelihood_ratio(likelihood, BNS_TEMPLATE)
+    # the exact ln L over the band below the drop-off, from the full grid
+    wfg = likelihood.waveform_generator
+    freqs = wfg.frequency_array
+    freqs = freqs[(freqs >= 300.0) & (freqs <= frequency)]
+    signal = SummaryDataInjection(wfg, BNS_FIDUCIAL, START_TIME, 300.0, 4096.0, noise=False)
+    template = SummaryDataInjection(wfg, BNS_TEMPLATE, START_TIME, 300.0, 4096.0, noise=False)
+    exact = 0.0
+    for ifo in likelihood.interferometers:
+        psd = ifo.power_spectral_density.get_power_spectral_density_array(freqs)
+        s, h = signal.signal(ifo, freqs), template.signal(ifo, freqs)
+        exact += (noise_weighted_inner_product(h, s, psd, wfg.duration).real
+                  - noise_weighted_inner_product(h, h, psd, wfg.duration).real / 2)
+    assert abs(log_l - exact) < 1e-3 * fiducial_log_l
+    monkeypatch.setattr(bilby_xG.likelihood, "FIDUCIAL_DROP_OFF", 0.0)
+    with pytest.raises(ValueError, match="falls by more than"):
+        _tapered_bns_likelihood(BNS_FIDUCIAL)
+    monkeypatch.setattr(bilby_xG.likelihood, "FIDUCIAL_BIN_FALL", 0.0)
+    unchecked = _tapered_bns_likelihood(BNS_FIDUCIAL)
+    assert abs(_log_likelihood_ratio(unchecked, BNS_TEMPLATE) - exact) > 0.5 * fiducial_log_l
+
+
+def test_check_fiducial_bins_catches_a_fall_in_a_bin():
+    """A fiducial point at an inner edge a thousand times below its neighbours
+    fails the check."""
+    likelihood = _likelihood(noise=False)
+    likelihood.check_fiducial_bins()
+    points = likelihood.per_detector_per_mode_fiducial_waveform_points["ET-EMR1"]["2,2"]
+    points[len(points) // 2] *= 1e-3
+    with pytest.raises(ValueError, match="falls by more than"):
+        likelihood.check_fiducial_bins()

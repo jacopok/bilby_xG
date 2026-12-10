@@ -58,6 +58,15 @@ from .motion import resolve_center
 
 # samples of the coarse scan for the fiducial's cut-off (_fiducial_maximum_frequency)
 FIDUCIAL_CUTOFF_SCAN = 2 ** 14
+# a fiducial mode's drop-off (_fiducial_maximum_frequency): the last frequency where its
+# amplitude is at least this fraction of its maximum over the octave below (a taper or a
+# ringdown); a bin edge there, the mode's ratio zero above it. 0.1 would catch the
+# fall of mlgw_bns' (2,1) and (3,1) modes in a BNS's band
+FIDUCIAL_DROP_OFF = 1e-2
+# check_fiducial_bins: a bin whose fiducial at an edge is below this fraction of its
+# largest value at the bin's edges and centre fails (the ratio h / h0 is then not linear
+# in the bin, and blows up for a template which does not fall off with it)
+FIDUCIAL_BIN_FALL = 1e-2
 # summary_data_quadrature: Gauss-Legendre nodes per radian of the integrands'
 # largest phase span in a bin (about 1/2 resolves it), at least the minimum;
 # a bin is integrated so only with this many times fewer nodes than samples
@@ -185,6 +194,26 @@ def _clear_waveform_cache(waveform_generator):
     return_twist) it would return the waveform made with the old ones."""
     if hasattr(waveform_generator, "_cache"):
         waveform_generator._cache = dict(parameters=None, waveform=None, model=None)
+
+
+def _mode_amplitude(polarizations):
+    return np.sqrt(np.abs(polarizations["plus"]) ** 2 + np.abs(polarizations["cross"]) ** 2)
+
+
+def fiducial_drop_off_index(frequencies, amplitude, fraction=None):
+    """The last index (up to the last non-zero sample) where ``amplitude`` is at
+    least ``fraction`` (default ``FIDUCIAL_DROP_OFF``) of its maximum over the octave
+    below: where a taper or a ringdown has not yet brought it down; ``None`` if
+    it is zero throughout. ``frequencies`` increasing."""
+    fraction = FIDUCIAL_DROP_OFF if fraction is None else fraction
+    nonzero = np.flatnonzero(amplitude)
+    if not len(nonzero):
+        return None
+    octave = np.searchsorted(frequencies, np.asarray(frequencies) / 2)
+    for i in range(nonzero[-1], -1, -1):
+        if amplitude[i] > 0 and amplitude[i] >= fraction * amplitude[octave[i]:i + 1].max():
+            return i
+    return int(nonzero[-1])
 
 
 def split_scheme_coefficients(ratio, slow, bin_widths):
@@ -1157,6 +1186,13 @@ class RelativeBinningGravitationalWaveTransientNextGenerationModebyMode(
                 f"epsilon={self.epsilon}, chi={self.chi}, "
                 f"gamma={self.gamma.tolist()}")
 
+        # a bin edge at each fiducial mode's drop-off (grid samples, in the band)
+        drop_offs = [f for f in getattr(self, "fiducial_drop_off_frequencies", {}).values()
+                     if bin_freqs[0] < f < bin_freqs[-1]]
+        if drop_offs:
+            bin_freqs = np.unique(np.concatenate([bin_freqs, drop_offs]))
+            selection_description += f", edges at the fiducial's drop-offs {np.round(drop_offs, 2).tolist()}"
+
         bin_inds = grid.searchsorted(bin_freqs)
         self.bin_inds = bin_inds
         self.bin_freqs = bin_freqs
@@ -1179,6 +1215,62 @@ class RelativeBinningGravitationalWaveTransientNextGenerationModebyMode(
                 mode_key = f"{mode[0]},{mode[1]}"
                 self.per_detector_per_mode_fiducial_waveform_points[name][mode_key] = \
                     self._reference_mode(interferometer, mode_key, self.bin_freqs)
+        self._cut_fiducial_drop_offs()
+        self.check_fiducial_bins()
+
+    def _cut_fiducial_drop_offs(self):
+        """Each fiducial mode infinite at the bin edges above its drop-off
+        (``fiducial_drop_off_frequencies``), so that its ratio h / h0 is zero
+        there (in every likelihood: numpy, split scheme, batched, re-binned): the
+        mode is left out where the fiducial no longer resolves it, rather than
+        blowing up. The bin above the drop-off edge ramps the ratio to zero."""
+        for mode_key, frequency in getattr(self, "fiducial_drop_off_frequencies", {}).items():
+            above = self.bin_freqs > frequency
+            if not above.any():
+                continue
+            for points in self.per_detector_per_mode_fiducial_waveform_points.values():
+                if mode_key in points:
+                    points[mode_key] = np.where(above, np.inf, points[mode_key])
+
+    def check_fiducial_bins(self, fall=None):
+        """Raise if in some bin the fiducial at an edge is below ``fall``
+        (default ``FIDUCIAL_BIN_FALL``) of its largest value at the bin's edges
+        and centre, for any detector and mode: there h / h0 is not linear in the
+        bin and, for a template which does not fall off with the fiducial, blows
+        up (ln L ~ -1e9 at the band's top for IMRPhenomPv2_NRTidal on GW170817
+        before the drop-off edges). Bins above a mode's drop-off are not checked."""
+        fall = FIDUCIAL_BIN_FALL if fall is None else fall
+        if self.legacy:
+            return
+        centers = 0.5 * (self.bin_freqs[1:] + self.bin_freqs[:-1])
+        failures = []
+        for interferometer in self.interferometers:
+            name = interferometer.name
+            for mode_key, points in self.per_detector_per_mode_fiducial_waveform_points[name].items():
+                edges = np.abs(points)
+                checked = np.isfinite(edges[1:]) & np.isfinite(edges[:-1])
+                if not checked.any():
+                    continue
+                middle = np.zeros(len(centers))
+                middle[checked] = np.abs(self._reference_mode(
+                    interferometer, mode_key, centers[checked]))
+                low = np.minimum(edges[1:], edges[:-1])
+                high = np.maximum.reduce([np.where(checked, edges[1:], 0),
+                                          np.where(checked, edges[:-1], 0), middle])
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    ratio = np.where(checked & (high > 0), low / high, 1.0)
+                for i in np.flatnonzero(ratio < fall):
+                    failures.append((ratio[i], name, mode_key, self.bin_freqs[i], self.bin_freqs[i + 1]))
+        if failures:
+            failures.sort()
+            listing = "; ".join(f"{name} {mode} [{lo:.6g}, {hi:.6g}] Hz: {r:.2e}"
+                                for r, name, mode, lo, hi in failures[:8])
+            raise ValueError(
+                f"The fiducial falls by more than {fall:g} within {len(failures)} bin(s) "
+                f"(edge / largest of edges and centre; the worst: {listing}). The "
+                "relative-binning ratio h / h0 is not linear there and ln L can be wrong "
+                "by orders of magnitude: choose another fiducial, a lower maximum "
+                "frequency or other bins.")
 
     def set_fiducial_waveforms(self, parameters):
         """Set fiducial waveforms based on the given parameters.
@@ -1278,6 +1370,14 @@ class RelativeBinningGravitationalWaveTransientNextGenerationModebyMode(
     def _fiducial_maximum_frequency(self, converted_parameters):
         """Largest frequency at which any fiducial mode is non-zero.
 
+        Also each mode's drop-off (``fiducial_drop_off_frequencies``): where its
+        amplitude has fallen below ``FIDUCIAL_DROP_OFF`` of its maximum over the
+        octave below (a taper, as IMRPhenomPv2_NRTidal's after merger, or a
+        ringdown) before it ends. Above it the ratio h / h0 of a template which
+        falls off later than the fiducial blows up (h0 -> 0 towards the last edge),
+        and so does ln L: ``setup_bins`` puts a bin edge there and the mode's
+        ratio is zero above it.
+
         A mode's support ends at its model's hard high-frequency cut-off, so
         a coarse scan (``FIDUCIAL_CUTOFF_SCAN`` geometrically spaced samples
         of the data grid, all modes) brackets its last non-zero sample
@@ -1286,6 +1386,7 @@ class RelativeBinningGravitationalWaveTransientNextGenerationModebyMode(
         ``!= 0`` criterion without walking the whole grid (2.7e8 samples for
         a 3 Hz binary neutron star, hours of surrogate calls).
         """
+        self.fiducial_drop_off_frequencies = dict()
         grid = FrequencyGrid.of(self.waveform_generator)
         minimum_frequency = min(ifo.minimum_frequency for ifo in self.interferometers)
         # the grid above minimum_frequency - df
@@ -1299,13 +1400,32 @@ class RelativeBinningGravitationalWaveTransientNextGenerationModebyMode(
         per_mode_maxima = []
         for ell, emm in self.mode_array:
             mode_key = f"{ell},{emm}"
-            plus = self._fiducial_mode_polarizations(
-                converted_parameters, mode_key, coarse_frequencies)["plus"]
+            polarizations = self._fiducial_mode_polarizations(
+                converted_parameters, mode_key, coarse_frequencies)
+            plus = polarizations["plus"]
             nonzero = np.flatnonzero(plus)
             if not len(nonzero):
                 continue
             # the last non-zero sample is in [coarse[k], coarse[k + 1])
             k = nonzero[-1]
+            amplitude = _mode_amplitude(polarizations)
+            drop = fiducial_drop_off_index(coarse_frequencies, amplitude)
+            if drop is not None and drop < k:
+                # the mode falls off (a taper, a ringdown) before its last non-zero
+                # sample: its drop-off is its last grid sample above the threshold,
+                # in [coarse[drop], coarse[drop + 1])
+                octave = int(np.searchsorted(coarse_frequencies, coarse_frequencies[drop] / 2))
+                threshold = FIDUCIAL_DROP_OFF * amplitude[octave:drop + 1].max()
+                chunk = grid.frequencies(int(coarse[drop]), int(coarse[drop + 1]))
+                above = np.flatnonzero(_mode_amplitude(self._fiducial_mode_polarizations(
+                    converted_parameters, mode_key, chunk)) >= threshold)
+                drop_frequency = chunk[above[-1]] if len(above) else coarse_frequencies[drop]
+                self.fiducial_drop_off_frequencies[mode_key] = drop_frequency
+                logger.info(
+                    f"Fiducial mode {mode_key} falls below {FIDUCIAL_DROP_OFF:g} of its "
+                    f"amplitude above {drop_frequency:.6g} Hz (non-zero up to about "
+                    f"{coarse_frequencies[k]:.6g} Hz): a bin edge there, the mode's ratio "
+                    "zero above it")
             stop = int(coarse[k + 1]) if k + 1 < len(coarse) else grid.size
             last_nonzero_frequency = None
             for start, end in grid.chunks(int(coarse[k]), stop, self.summary_data_chunk_size):

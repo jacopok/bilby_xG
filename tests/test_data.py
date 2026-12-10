@@ -46,7 +46,11 @@ def test_rebinned_summary_data_match_a_direct_pass():
         interferometers=InterferometerList(["ET-EMR"]), waveform_generator=_waveform_generator(),
         fiducial_parameters=FIDUCIAL, bin_freqs=coarse.bin_freqs, time_reference="geocent",
         injection=_data(_waveform_generator()), epsilon=0.05)
-    np.testing.assert_allclose(direct.bin_freqs, coarse.bin_freqs)
+    # the same edges, and in the direct pass also each fiducial mode's drop-off (the
+    # re-binned bins are fine edges: theirs is the last fine edge below it)
+    assert set(coarse.bin_freqs) <= set(direct.bin_freqs)
+    assert set(direct.bin_freqs) - set(coarse.bin_freqs) <= set(
+        direct.fiducial_drop_off_frequencies.values())
     np.testing.assert_allclose(coarse.noise_log_likelihood(), direct.noise_log_likelihood())
     for parameters in (INJECTION, OTHER, FIDUCIAL):
         expected = _log_likelihood_ratio_at(direct, parameters)
@@ -54,4 +58,6 @@ def test_rebinned_summary_data_match_a_direct_pass():
         d_h, h_h = overlaps(coarse, parameters)
         d_h_direct, h_h_direct = overlaps(direct, parameters)
         np.testing.assert_allclose(h_h, h_h_direct, rtol=1e-4)
-        assert abs(d_h - d_h_direct) < 1e-4 * abs(d_h_direct) + 1e-3
+        # 3e-4: each mode is left out above its drop-off from a fine edge below it here,
+        # from the drop-off itself in the direct pass
+        assert abs(d_h - d_h_direct) < 3e-4 * abs(d_h_direct) + 1e-3

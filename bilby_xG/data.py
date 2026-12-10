@@ -138,7 +138,10 @@ def rebin(fine, fiducial_parameters, minimum_frequency=None, number_of_bins=None
         bin_freqs = np.geomspace(edges[lo], edges[hi], number_of_bins + 1)
     nearest = np.clip(np.searchsorted(edges, bin_freqs), lo + 1, hi)
     nearest -= (bin_freqs - edges[nearest - 1]) < (edges[nearest] - bin_freqs)
-    index = np.unique(np.concatenate([[lo], nearest, [hi]]))
+    # an edge at each mode's drop-off (the last fine edge at or below it), as setup_bins
+    drop_offs = [int(np.searchsorted(edges, f, side="right")) - 1
+                 for f in getattr(new, "fiducial_drop_off_frequencies", {}).values()]
+    index = np.unique(np.concatenate([[lo], nearest, [hi], drop_offs]))
     index = index[(index >= lo) & (index <= hi)]
     segment = edges[lo:hi + 1]
     starts = index[:-1] - lo
@@ -198,6 +201,9 @@ def rebin(fine, fiducial_parameters, minimum_frequency=None, number_of_bins=None
                     A * delta ** 2 * m0 + (2 * A * delta + B * delta ** 2) * m1
                     + (A + 2 * B * delta + C * delta ** 2) * m2, starts)
         new.summary_data[name] = out
+    # each mode left out above its drop-off, and the bins checked, as setup_bins
+    new._cut_fiducial_drop_offs()
+    new.check_fiducial_bins()
     new.fiducial_likelihood = _log_likelihood_ratio_at(new, new.fiducial_parameters)
     return new
 
