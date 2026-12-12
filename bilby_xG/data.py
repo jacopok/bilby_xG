@@ -141,7 +141,8 @@ def rebin(fine, fiducial_parameters, minimum_frequency=None, number_of_bins=None
     # an edge at each mode's drop-off (the last fine edge at or below it), as setup_bins
     drop_offs = [int(np.searchsorted(edges, f, side="right")) - 1
                  for f in getattr(new, "fiducial_drop_off_frequencies", {}).values()]
-    index = np.unique(np.concatenate([[lo], nearest, [hi], drop_offs]))
+    # (an int array: an empty list would make the concatenation float)
+    index = np.unique(np.concatenate([[lo], nearest, [hi], np.array(drop_offs, dtype=int)]))
     index = index[(index >= lo) & (index <= hi)]
     segment = edges[lo:hi + 1]
     starts = index[:-1] - lo

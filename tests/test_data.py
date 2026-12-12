@@ -61,3 +61,16 @@ def test_rebinned_summary_data_match_a_direct_pass():
         # 3e-4: each mode is left out above its drop-off from a fine edge below it here,
         # from the drop-off itself in the direct pass
         assert abs(d_h - d_h_direct) < 3e-4 * abs(d_h_direct) + 1e-3
+
+
+def test_rebin_without_drop_offs(monkeypatch):
+    """No fiducial mode drops off (the threshold at 0): rebin's edge indices,
+    with no drop-off edges to add, are still integers."""
+    fine = fine_likelihood(InterferometerList(["ET-EMR"]), _waveform_generator(),
+                           _data(_waveform_generator()), INJECTION, 1000, epsilon=0.05)
+    monkeypatch.setattr("bilby_xG.likelihood.FIDUCIAL_DROP_OFF", 0.0)
+    coarse = rebin(fine, FIDUCIAL, minimum_frequency=FMIN, number_of_bins=60)
+    assert coarse.fiducial_drop_off_frequencies == {}
+    assert np.asarray(coarse.bin_inds).dtype.kind == "i"
+    assert set(coarse.bin_freqs) <= set(fine.bin_freqs)
+    assert np.isfinite(_log_likelihood_ratio_at(coarse, INJECTION))
