@@ -9,6 +9,9 @@ return a per-azimuthal-mode dictionary of plus/cross polarisations so the
 frequency-dependent antenna response can be applied mode-by-mode:
 
 * :func:`lal_binary_black_hole_individual_modes`
+* :func:`lal_binary_black_hole_phase_harmonics` (per coprecessing |m|, each an
+  exact harmonic of the orbital phase: for
+  :mod:`bilby_xG.time_phase_marginalization`)
 * :func:`lal_binary_black_hole_relative_binning_individual_modes`
 * :func:`binary_black_hole_individual_modes_frequency_sequence`
 * :func:`mlgw_bns_individual_modes` (with :func:`convert_to_mlgw_bns_parameters`;
@@ -434,7 +437,8 @@ def lal_binary_black_hole_individual_modes(
 
     return_dict = {}
     mode_array = waveform_kwargs['mode_array']
-    for m_ in [2, 3, 4]:
+    # every |m| present, (2, 1) included (a fixed [2, 3, 4] dropped it)
+    for m_ in sorted({abs(int(mode[-1])) for mode in mode_array}):
         waveform_kwargs['mode_array'] = [
             mode for mode in mode_array if np.abs(mode[-1]) == m_]
         if waveform_kwargs['mode_array']:
@@ -444,6 +448,178 @@ def lal_binary_black_hole_individual_modes(
                 a_1=a_1, a_2=a_2, tilt_1=tilt_1, tilt_2=tilt_2, phi_12=phi_12,
                 phi_jl=phi_jl, **waveform_kwargs)
     return return_dict
+
+
+#: the modes of the approximants whose phase harmonics are known: each
+#: coprecessing (l, +-m) pair depends on the phase as exp(i |m| phase) in the
+#: positive-frequency strain, see :func:`lal_binary_black_hole_phase_harmonics`
+PHASE_HARMONIC_MODES = {
+    "IMRPhenomXPHM": ((2, 2), (2, 1), (3, 3), (3, 2), (4, 4)),
+    "IMRPhenomXHM": ((2, 2), (2, 1), (3, 3), (3, 2), (4, 4)),
+}
+#: approximants with the (2, 2) mode only (a single harmonic, |m| = 2)
+#: the (2, 2) coprecessing mode only (twisted or not): a single harmonic. The
+#: tidal ones checked (LAL 6.2.1, a precessing GW170817-like point, 128 s at
+#: 4096 Hz): exp(2 i phase) to 1e-12
+SINGLE_HARMONIC_APPROXIMANTS = (
+    "IMRPhenomXAS", "IMRPhenomXP", "IMRPhenomD", "IMRPhenomPv2",
+    "IMRPhenomPv2_NRTidal", "IMRPhenomPv2_NRTidalv2", "IMRPhenomXP_NRTidalv2",
+    "IMRPhenomXP_NRTidalv3", "IMRPhenomXAS_NRTidalv2", "IMRPhenomXAS_NRTidalv3",
+    "IMRPhenomD_NRTidal", "IMRPhenomD_NRTidalv2")
+
+
+def lal_binary_black_hole_phase_harmonics(
+        frequency_array, mass_1, mass_2, luminosity_distance, a_1, tilt_1,
+        phi_12, a_2, tilt_2, phi_jl, theta_jn, phase, **kwargs):
+    """The strain split into its harmonics in the orbital phase: one entry
+    per coprecessing |m|, ``{"1": {"plus", "cross"}, "2": ..., ...}``.
+
+    At fixed other parameters (bilby's: the spins in the J frame), the entry
+    ``m`` depends on ``phase`` exactly as ``exp(i m phase)``, so the strain at
+    any phase is ``sum_m exp(i m (phase - phase_0)) h_m(phase_0)``, from a
+    single evaluation. Physically: at fixed J-frame geometry the phase is
+    the orbital phase, the coprecessing (l, m) mode carries exp(-i m phase),
+    and the twist to the J frame does not mix m. For IMRPhenomXPHM (LAL
+    6.2.1, MSA angles) at precessing points with a_1 = 0.9, a_2 = 0.8, the
+    entries sum to the full waveform to 3e-16, and the (2, 2), (2, 1), (3, 3)
+    and (4, 4) modes follow ``exp(i m phase)`` to 1e-12 (the opposite sign
+    is off by O(1)).
+
+    The (3, 2) mode does not, by LAL's rounding: XHM joins its mode-mixing
+    ringdown to the intermediate region with the first and second phase
+    derivatives at fcutRD, taken by finite differences (step 1e-7 in Mf) of
+    ``carg`` of the spherical (3, 2) mode, which carries the (2, 2) mode's
+    phase (``phiref22``, with 2 phase) -- so the rounding of the second
+    difference changes with the phase (LALSimIMRPhenomXHM_internals.c,
+    IMRPhenomXHM_GetPhaseCoefficients). The (3, 2) mode at phase phi differs
+    from exp(2 i phi) times that at 0 by discrete levels (1e-11 ... 2e-5 of
+    its peak for aligned spins, up to 3e-3 precessing), erratically in phi;
+    on the full strain, 2e-5 of its peak. In ln L, against bilby's XPHM at
+    each phase: 2e-3 to 3e-2 nats rms (up to 0.09) at SNR 27-51. bilby's own
+    ln L(phase) carries the same noise, a different realisation at each
+    phase; these harmonics freeze the one at the phase they are evaluated at.
+
+    Each harmonic is one LAL call with a ModeArray of its modes (both signs
+    of m), so every mode is computed and twisted once: the calls together
+    cost 2-4% more than one full call. With SpinTaylor precession angles
+    (PhenomXPrecVersion 310-330) the angles depend on the modes in the call
+    (they are integrated from 2 f_min / max|m|: a (2, 1)-only call fails
+    with fRef > that, and the (2, 2) group alone differs from its part of
+    the full strain by 4e-7): there, every group is computed with the top
+    |m| group's modes added, and that group, computed alone, is subtracted.
+    The groups then sum to the full strain to 2e-16 (GW250114-like point,
+    version 320), at ~3x the cost of one full call. LAL options go as waveform arguments
+    named after LALSimulation's ``SimInspiralWaveformParamsInsert<Name>``
+    setters, or as a ``lal_options`` dict of them; each call gets a fresh
+    ``lal.Dict`` (a ``lal_waveform_dictionary`` is refused: the ModeArray
+    would be written into it).
+
+    Parameters
+    ==========
+    As :func:`lal_binary_black_hole_individual_modes`. ``mode_array``
+    defaults to :data:`PHASE_HARMONIC_MODES` of the approximant with both
+    signs of m; an approximant in :data:`SINGLE_HARMONIC_APPROXIMANTS` is
+    called once, without a ModeArray, as the harmonic ``"2"``.
+
+    Returns
+    =======
+    dict: ``{str(m): {"plus": ..., "cross": ...}}``, or None if a call failed
+    and ``catch_waveform_errors`` is set.
+    """
+    import lal
+    import lalsimulation as lalsim
+
+    waveform_kwargs = dict(
+        waveform_approximant='IMRPhenomXPHM', reference_frequency=50.0,
+        minimum_frequency=20.0, maximum_frequency=frequency_array[-1],
+        catch_waveform_errors=False, pn_spin_order=-1, pn_tidal_order=-1,
+        pn_phase_order=-1, pn_amplitude_order=0)
+    waveform_kwargs.update(kwargs)
+    if waveform_kwargs.pop('lal_waveform_dictionary', None) is not None:
+        raise ValueError(
+            "lal_binary_black_hole_phase_harmonics: give the LAL options as waveform "
+            "arguments or as lal_options, not as a lal_waveform_dictionary")
+    options = waveform_kwargs.pop('lal_options', None) or {}
+    approximant = waveform_kwargs['waveform_approximant']
+    mode_array = waveform_kwargs.pop('mode_array', None)
+    if mode_array is None:
+        if approximant in SINGLE_HARMONIC_APPROXIMANTS:
+            groups = {2: None}
+        elif approximant in PHASE_HARMONIC_MODES:
+            mode_array = [(ell, s * m) for ell, m in PHASE_HARMONIC_MODES[approximant]
+                          for s in (1, -1)]
+        else:
+            raise ValueError(f"the phase harmonics of {approximant} are not known: "
+                             "give a mode_array")
+    if mode_array is not None:
+        groups = {}
+        for ell, m in mode_array:
+            groups.setdefault(abs(int(m)), []).append([int(ell), int(m)])
+
+    def lal_dict():
+        d = lal.CreateDict()
+        for name, value in options.items():
+            setter = getattr(lalsim, f"SimInspiralWaveformParamsInsert{name}", None)
+            if setter is None:
+                raise ValueError(f"LALSimulation has no SimInspiralWaveformParamsInsert{name}")
+            setter(d, value)
+        return d
+
+    def call(modes):
+        return _base_lal_cbc_fd_waveform(
+            frequency_array=frequency_array, mass_1=mass_1, mass_2=mass_2,
+            luminosity_distance=luminosity_distance, theta_jn=theta_jn, phase=phase,
+            a_1=a_1, a_2=a_2, tilt_1=tilt_1, tilt_2=tilt_2, phi_12=phi_12,
+            phi_jl=phi_jl, mode_array=modes, lal_waveform_dictionary=lal_dict(),
+            **waveform_kwargs)
+
+    out = {}
+    anchor = None
+    if mode_array is not None and len(groups) > 1 and _spin_taylor_angles(approximant, lal_dict()):
+        # SpinTaylor angles depend on the modes in the call (they start at
+        # 2 f_min / max|m|): every group is computed with the top |m| group's
+        # modes in it, and that group, computed alone, subtracted
+        top = max(groups)
+        anchor = call(groups[top])
+        if anchor is None:
+            return None
+        out[str(top)] = anchor
+    for m_, group in sorted(groups.items()):
+        if anchor is not None:
+            if str(m_) in out:
+                continue
+            pols = call(group + groups[max(groups)])
+            if pols is None:
+                return None
+            pols = {k: pols[k] - anchor[k] for k in pols}
+        else:
+            pols = call(group)
+            if pols is None:
+                return None
+        out[str(m_)] = pols
+    return dict(sorted(out.items(), key=lambda kv: int(kv[0])))
+
+
+def _spin_taylor_angles(approximant, lal_dict):
+    """Whether an IMRPhenomXPHM call uses SpinTaylor (numerically
+    integrated) precession angles: PhenomXPrecVersion 310-330 (LAL 6.2.1;
+    its default, 300, and the MSA versions 22x split exactly by groups)."""
+    if approximant != "IMRPhenomXPHM":
+        return False
+    import lalsimulation as lalsim
+    version = int(lalsim.SimInspiralWaveformParamsLookupPhenomXPrecVersion(lal_dict))
+    return 310 <= version < 400
+
+
+def lal_binary_neutron_star_phase_harmonics(
+        frequency_array, mass_1, mass_2, luminosity_distance, a_1, tilt_1,
+        phi_12, a_2, tilt_2, phi_jl, theta_jn, phase, lambda_1, lambda_2, **kwargs):
+    """:func:`lal_binary_black_hole_phase_harmonics` with the tidal
+    deformabilities (e.g. IMRPhenomXP_NRTidalv3: one harmonic, ``"2"``)."""
+    kwargs.setdefault("waveform_approximant", "IMRPhenomXP_NRTidalv3")
+    return lal_binary_black_hole_phase_harmonics(
+        frequency_array, mass_1, mass_2, luminosity_distance, a_1, tilt_1, phi_12, a_2,
+        tilt_2, phi_jl, theta_jn, phase, lambda_1=lambda_1, lambda_2=lambda_2, **kwargs)
 
 
 def lal_binary_neutron_star(
