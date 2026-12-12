@@ -26,6 +26,13 @@ Provides:
   binning summary data (Leslie, Dai & Pratten 2021, arXiv:2109.09872), with
   bins chosen either by the closed-form arXiv:1806.08792 prescription or,
   optionally, that paper's adaptive bin-selection algorithm.
+
+Time and phase marginalisation exact for precessing higher-mode waveforms
+(the strain split into its harmonics in the phase, one per coprecessing |m|)
+is in :mod:`bilby_xG.time_phase_marginalization`:
+:class:`~bilby_xG.time_phase_marginalization.TimePhaseMarginalizedGravitationalWaveTransient`
+(bilby's detectors) and
+:class:`~bilby_xG.time_phase_marginalization.TimePhaseMarginalizedGravitationalWaveTransientNextGeneration`.
 """
 import hashlib
 import inspect
