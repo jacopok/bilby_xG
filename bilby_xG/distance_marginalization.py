@@ -85,7 +85,9 @@ def _nodes(edges):
     for k in range(edges.shape[-1] - 1):
         x, w = _NODES_SIDE if k in (0, edges.shape[-1] - 2) else _NODES_CHUNK
         lo, hi = edges[..., k, None], edges[..., k + 1, None]
-        half = (hi - lo) / 2
+        # an empty piece (a window clipped at the prior's edge) can come out
+        # a rounding error negative: log(d_ref / (d_ref / d_min)) < log(d_min)
+        half = np.maximum((hi - lo) / 2, 0.0)
         ys.append(lo + half * (x + 1))
         with np.errstate(divide="ignore"):
             lws.append(np.log(w) + np.log(half))
