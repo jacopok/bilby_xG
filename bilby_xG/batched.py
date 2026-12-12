@@ -25,7 +25,7 @@ geocentre time (``geocent_time``, or ``geocent_time_offset`` from
 motion (:mod:`bilby_xG.motion`) is evaluated on the ephemeris tabulated over
 the data segment, in the axes of date at its start. The JAX surrogate agrees with the numpy one only to the
 rounding of its kernel-ridge regressors (see :mod:`mlgw_bns.batched`); see
-``benchmarks/et_mlgw_bns_batched.py`` for the resulting log-likelihood
+``benchmarks/et_mlgw_bns_batched.py`` (branch archive/xg_pe-2026-12-12) for the resulting log-likelihood
 differences and the speed-up.
 
 :class:`BatchedBilbyModel` and :class:`BatchedNessai` connect it to nessai:

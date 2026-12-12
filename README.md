@@ -161,7 +161,8 @@ a ~1e-4 effect: `M(orbital_motion=False) = doppler_factor * M(orbital_motion=Tru
 The departure of the detectors' motion from a uniform one over a
 GW170817-like signal is quantified in
 `benchmarks/orbital_motion_curvature.py`, and the accuracy of the cached
-ephemeris in `benchmarks/orbital_motion_validation.py`.
+ephemeris in `benchmarks/orbital_motion_validation.py` (both on the branch
+`archive/xg_pe-2026-12-12`).
 
 ## Shipped data
 

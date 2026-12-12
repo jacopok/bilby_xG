@@ -79,7 +79,8 @@ costs ~30 us per time, too much at every likelihood evaluation, so
 of nodes, computed lazily over the times actually requested (i.e. per
 analysis), and evaluates them by cubic Hermite interpolation. With the
 default one-hour node spacing the interpolation error is ~1 cm (tens of
-picoseconds of delay), see ``benchmarks/orbital_motion_validation.py``.
+picoseconds of delay), see ``benchmarks/orbital_motion_validation.py``
+(branch archive/xg_pe-2026-12-12).
 """
 import numpy as np
 import erfa
