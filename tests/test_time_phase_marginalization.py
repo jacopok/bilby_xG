@@ -541,6 +541,28 @@ def test_spin_taylor_angles_split_exactly(version):
             assert np.max(np.abs(h[key] - predicted)) < 1e-8 * scale
 
 
+@pytest.mark.parametrize("version", [320, 300])
+def test_lal_options_as_waveform_arguments(version):
+    """LAL options as plain waveform arguments (as bilby_pipe's
+    waveform-arguments-dict gives them) give the same harmonics as a
+    ``lal_options`` dict, SpinTaylor angles included."""
+    frequencies = np.arange(0, 448 + 1e-9, 1 / 8.0)
+    arguments = dict(waveform_approximant="IMRPhenomXPHM", reference_frequency=20.0,
+                     minimum_frequency=20.0, maximum_frequency=448.0)
+    point = {k: v for k, v in INJECTION.items()
+             if k not in ("psi", "ra", "dec", "geocent_time")}
+    nested = lal_binary_black_hole_phase_harmonics(
+        frequencies, **point, mode_array=EXACT_MODES, **arguments,
+        lal_options={"PhenomXPrecVersion": version, "PhenomXHMReleaseVersion": 122019})
+    flat = lal_binary_black_hole_phase_harmonics(
+        frequencies, **point, mode_array=EXACT_MODES, **arguments,
+        PhenomXPrecVersion=version, PhenomXHMReleaseVersion=122019)
+    assert sorted(flat) == sorted(nested)
+    for m in nested:
+        for key in ("plus", "cross"):
+            assert np.array_equal(flat[m][key], nested[m][key])
+
+
 def test_distance_window_clipped_at_the_prior_edge():
     """A peak beyond the prior's nearest distance clips the window at
     u_max = d_ref / d_min, where log(d_ref / u_max) can round below

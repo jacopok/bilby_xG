@@ -539,7 +539,15 @@ def lal_binary_black_hole_phase_harmonics(
         raise ValueError(
             "lal_binary_black_hole_phase_harmonics: give the LAL options as waveform "
             "arguments or as lal_options, not as a lal_waveform_dictionary")
-    options = waveform_kwargs.pop('lal_options', None) or {}
+    options = dict(waveform_kwargs.pop('lal_options', None) or {})
+    # LAL options given as waveform arguments (as bilby and bilby_pipe give
+    # them): into the options, so that the check for SpinTaylor angles below
+    # sees them as the calls do
+    for key in list(waveform_kwargs):
+        if hasattr(lalsim, f"SimInspiralWaveformParamsInsert{key}"):
+            value = waveform_kwargs.pop(key)
+            if value is not None:
+                options[key] = value
     approximant = waveform_kwargs['waveform_approximant']
     mode_array = waveform_kwargs.pop('mode_array', None)
     if mode_array is None:
