@@ -102,13 +102,12 @@ def test_einstein_telescope_hflf_psd_resolves_by_bare_name():
         assert psd.frequency_array.min() <= 2
 
 
-def test_einstein_telescope_legacy_psd_names_resolve_to_et2026a():
+def test_einstein_telescope_upstream_hf_psds_equal_et2026a():
     for length in (10, 15):
-        for name in ("HFLF_psd", "HF_psd_pub", "HF_psd_pub_nofsr"):
-            legacy = PowerSpectralDensity(psd_file=f"ET_{length}_{name}.txt")
-            current = PowerSpectralDensity(psd_file=f"ET2026a_{length}_{name}.txt")
-            assert legacy.psd_file == current.psd_file
-            np.testing.assert_array_equal(legacy.psd_array, current.psd_array)
+        upstream = PowerSpectralDensity(psd_file=f"ET_{length}_HF_psd_pub.txt")
+        current = PowerSpectralDensity(psd_file=f"ET2026a_{length}_HF_psd_pub.txt")
+        assert upstream.psd_file != current.psd_file
+        np.testing.assert_allclose(upstream.psd_array, current.psd_array, rtol=1e-14)
 
 
 def test_einstein_telescope_triangle_resolves_by_name():

@@ -186,11 +186,11 @@ finite-size response (`finite_size=True`) that suppression is counted twice.
 same curves without it, the displacement ASD over the arm length squared, as
 are the HF and LF curves the HFLF PSDs combine (1 / (1 / S_HF + 1 / S_LF)).
 
-The earlier names, `ET_<L>_*.txt`, still resolve, to the ET2026a files
-(`bilby_xG.utils.LEGACY_NOISE_CURVES`). The curves are the same but for
-`ET_15_HFLF_psd.txt`, which predated the release's last revision (the
-signal-recycling cavity's length) and differs from it by up to 1% above
-1.7 kHz.
+The upstream files `ET_<L>_HFLF_psd.txt` / `ET_<L>_HF_psd_pub.txt` are kept
+unchanged. The HF curves are the same as the ET2026a ones; the HFLF ones
+predate the release's last revision (the signal-recycling cavity's length):
+`ET_15_HFLF_psd.txt` differs from `ET2026a_15_HFLF_psd.txt` by up to 1% above
+1.7 kHz, `ET_10_HFLF_psd.txt` from `ET2026a_10_HFLF_psd.txt` by 4e-6.
 
 By default, the `ET-EMR`, `ET_1L_IT` and `ET_1L_DE` definitions use the **HFLF**
 sensitivity with `minimum_frequency = 3` Hz. 
