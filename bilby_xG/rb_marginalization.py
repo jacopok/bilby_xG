@@ -92,10 +92,10 @@ row, phases about the row's conditional peak over the conditional width):
   grid of the posterior draws.
 
 A point whose best peak has no negative-definite Hessian (one the data
-disfavour, its ln L far from a Gaussian: early live points only) is
-integrated over the whole phase circle at the nominal widths
-(:meth:`PointData.nominal_widths`), with the trapezoid in numpy and
-Gauss-Hermite in JAX.
+disfavour, its ln L far from a Gaussian: early live points only) gets the
+nominal widths (:meth:`PointData.nominal_widths`): numpy integrates it over
+the whole phase circle by the trapezoid, JAX by its Gauss-Hermite rule about
+the peak and its image only.
 
 **Distance.** With ``distance_marginalization``, each cell's integral over
 u = d_ref / d_L of the prior times exp(u a - u^2 b / 2) (Gauss-Legendre).
@@ -136,9 +136,9 @@ THRESHOLD = 40.0
 #: peak has a grid of its own; one this near an image takes its place
 IMAGE_TOLERANCE = 1.0
 IMAGE_OVERLAP = 16.0
-#: the peak search: half-width (s) about the projection time (the live
-#: points' peaks of a merger-referenced waveform spread over ~11 ms midway
-#: through a run, ET-Delta HFLF), coarse step (in 1 / the band holding all
+#: the peak search: half-width (s) about the projection time (the peaks of a
+#: merger-referenced waveform spread over ~11 ms midway through an ET-Delta
+#: BNS run), coarse step (in 1 / the band holding all
 #: but BAND_TAIL of |G_M|: |z_M| varies no faster), refinements and Newton
 #: iterations; JAX: the number of coarse points (steps ~80 us over +-20 ms)
 SEARCH_HALF_WIDTH = 20e-3
@@ -1183,7 +1183,9 @@ class BatchedRelativeBinningMarginalization(BatchedRelativeBinningLikelihood):
         best = jax.tree_util.tree_map(lambda x: x[pick], both)
         other = jax.tree_util.tree_map(lambda x: x[1 - pick], both)
 
-        # widths (nominal if the Hessian is not negative definite)
+        # widths: the nominal ones if the Hessian is not negative definite
+        # (the grid then does not cover the whole phase circle: an
+        # approximation, for points far below the posterior)
         power = jnp.real(jnp.diag(H0))
         weights = jnp.abs(g_dom)
         f_rms = jnp.sqrt(jnp.sum(weights * f ** 2) / jnp.maximum(jnp.sum(weights), 1e-300))
@@ -1285,9 +1287,6 @@ class BatchedRelativeBinningMarginalization(BatchedRelativeBinningLikelihood):
 
         main = masses(best, [True, ~drop_image])
         extra = masses(other, [separate, False])
-        # a best peak without a negative-definite Hessian: the nominal
-        # widths, the whole circle not covered (an approximation, for
-        # points far below the posterior)
         total = jlogsumexp(jnp.concatenate([main.ravel(), extra.ravel()]))
         return jnp.where(jnp.isfinite(total), total, -jnp.inf)
 
