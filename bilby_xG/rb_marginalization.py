@@ -119,6 +119,7 @@ import time as _time
 
 import numpy as np
 from bilby.core.likelihood import Likelihood
+from bilby.core.prior import Uniform
 from bilby.core.utils import logger, speed_of_light
 from scipy.special import logsumexp, roots_legendre
 
@@ -810,18 +811,18 @@ class RelativeBinningMarginalization(Likelihood):
         frac = (x - cdf[j - 1]) / max(cdf[j] - cdf[j - 1], 1e-300)
         return self.d_ref / (u[j - 1] + frac * (u[j] - u[j - 1]))
 
-    def _log_target(self, a, b, taus):
-        """ln of the unnormalised conditional of (tau, phase) at cells' a, b."""
+    def _log_target(self, a, b):
+        """ln of the unnormalised conditional of (tau, phase) at a, b, without
+        the time prior: ln L, or its integral over the distance prior."""
+        if not self.distance_marginalization:
+            return a - b / 2
+        b = np.maximum(b, 1e-300)
+        target = np.empty(len(a))
         with np.errstate(divide="ignore"):
-            if self.distance_marginalization:
-                b = np.maximum(b, 1e-300)
-                target = np.array([logsumexp(
-                    (lambda u, q: u * ai - u ** 2 * bi / 2 + q)(*self.distance_nodes(
-                        max(self.u_min, ai / bi - K_SIGMA / np.sqrt(bi)),
-                        ai / bi + K_SIGMA / np.sqrt(bi), 1 / np.sqrt(bi))))
-                    for ai, bi in zip(a, b)])
-            else:
-                target = a - b / 2
+            for i, (ai, bi) in enumerate(zip(a, b)):
+                u, ln_q = self.distance_nodes(max(self.u_min, ai / bi - K_SIGMA / np.sqrt(bi)),
+                                              ai / bi + K_SIGMA / np.sqrt(bi), 1 / np.sqrt(bi))
+                target[i] = logsumexp(u * ai - u ** 2 * bi / 2 + ln_q)
         return target
 
     def sample(self, parameters, rng, n_candidates=N_CANDIDATES):
@@ -841,7 +842,7 @@ class RelativeBinningMarginalization(Likelihood):
         phases = grid.phases[chosen] + (rng.uniform(size=n_candidates) - 0.5) * grid.h_phase[chosen]
         a, b = data.terms(taus, phases)
         with np.errstate(divide="ignore"):
-            target = self._log_target(a, b, taus) + self.time_prior.ln_prob(data.t_project + taus)
+            target = self._log_target(a, b) + self.time_prior.ln_prob(data.t_project + taus)
             log_q = np.log(p[chosen]) - np.log(grid.h_tau[chosen] * grid.h_phase[chosen])
         log_w = target - log_q
         w = np.exp(log_w - np.max(log_w))
@@ -913,7 +914,7 @@ class BatchedRelativeBinningMarginalization(BatchedRelativeBinningLikelihood):
         self.distance_marginalization = m.distance_marginalization
         self.sign = m.sign
         prior = m.time_prior
-        if not isinstance(prior, __import__("bilby").core.prior.Uniform):
+        if not isinstance(prior, Uniform):
             raise NotImplementedError("the batched marginal needs a uniform time prior")
         t, w = np.polynomial.hermite.hermgauss(self.n_gh)
         x, wx = roots_legendre(self.n_distance)
