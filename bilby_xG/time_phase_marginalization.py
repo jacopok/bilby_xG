@@ -43,9 +43,14 @@ The time shift enters as exp(-2 pi i f tau) only: the antenna patterns and
 the detectors' delays stay those at the projection time. The Earth's
 rotation moves the delays by ~1.5 us per s, which would cost up to ~1e-3
 nats with the peak 50 ms from the projection time; so when the best cell is
-more than RECENTRE s from the window's centre, the harmonics (not the
+more than RECENTRE s from the projection time, the harmonics (not the
 waveform) are projected again at it and the grid is rebuilt about it.
-(bilby's time marginalisation projects at the segment's start.)
+(bilby's time marginalisation projects at the segment's start.) The signal
+arrives at the detectors at fixed times, so a point's best time (of the time
+reference) moves with its sky position, by up to the detectors' light travel
+time: with a ``projection_point`` each point is projected at the time that
+puts its arrival times at the projection point's, weighted by the detectors'
+timing precision, and is seldom projected twice.
 
 Posterior samples (TimePhaseGrid.sample) use the factorisation
 p(tau, phase, u | theta) = p(tau, phase | theta) p(u | tau, phase, theta):
@@ -824,10 +829,20 @@ class TimePhaseMarginalization:
     projection_time: float, optional
         The time (of the time reference) the harmonics are projected at
         (the response's antenna pattern and delay; default the window's
-        centre). A point whose best cell is more than RECENTRE from it is
-        projected again there, at the cost of a second projection: setting
-        it at the signal's time (e.g. a maximum-likelihood point) spares
-        that for the posterior's points. Exact either way.
+        centre, or the ``projection_point``'s time). A point whose best cell
+        is more than RECENTRE from it is projected again there, at the cost
+        of a second projection: setting it at the signal's time (e.g. a
+        maximum-likelihood point) spares that for the posterior's points
+        near that point's sky position. Exact either way.
+    projection_point: dict, optional
+        A point at the signal (e.g. a maximum-likelihood point): its time
+        is the projection time (unless ``projection_time`` is given), and
+        each point is projected at the time that moves its arrival times at
+        the detectors to the projection point's, averaged with the
+        detectors' timing weights (rho^2 f_rms^2 of the harmonics at the
+        projection point): the best time of a point at another sky position
+        moves by up to the detectors' light travel time, and would cost a
+        second projection. Exact either way.
     distance_reference: float, optional
         The reference distance (Mpc), the strain's normalisation (default
         the distance prior's median). The grids' steps are for the SNR
@@ -841,7 +856,8 @@ class TimePhaseMarginalization:
                  time_reference="geocenter", oversample_time=OVERSAMPLE_TIME,
                  oversample_phase=OVERSAMPLE_PHASE, threshold=THRESHOLD,
                  check_harmonics=None, distance_marginalization=False,
-                 projection_time=None, distance_reference=None, **kwargs):
+                 projection_time=None, distance_reference=None, projection_point=None,
+                 **kwargs):
         for key in ("time_marginalization", "phase_marginalization",
                     "calibration_marginalization", "distance_marginalization_lookup_table"):
             if kwargs.pop(key, None) and key == "calibration_marginalization":
@@ -866,9 +882,14 @@ class TimePhaseMarginalization:
         self._time_prior = time_prior
         self._window = (lo, hi)
         self._t_mid = (lo + hi) / 2
+        if projection_time is None and projection_point is not None:
+            if self._time_key not in projection_point:
+                raise ValueError(f"the projection point has no {self._time_key}")
+            projection_time = projection_point[self._time_key]
         self._t_project = self._t_mid if projection_time is None else float(projection_time)
         if not lo <= self._t_project <= hi:
             raise ValueError(f"projection_time {self._t_project} is outside the window")
+        self._projection_sky = None
 
         phase_prior = self.priors.get("phase")
         if not (isinstance(phase_prior, Uniform) and np.isclose(phase_prior.minimum, 0)
@@ -904,6 +925,8 @@ class TimePhaseMarginalization:
         if not np.allclose(frequencies, self._delta_f * np.arange(len(frequencies)),
                            rtol=0, atol=1e-9 * self._delta_f * len(frequencies)):
             raise ValueError("the frequency array must be k / duration")
+        if projection_point is not None:
+            self._set_projection_sky(projection_point)
         logger.info(
             f"Time ({self._time_key} {lo:.4f}-{hi:.4f}) and phase marginalised on "
             f"per-point grids (oversampling {oversample_time:g}, {oversample_phase:g}; "
@@ -962,11 +985,68 @@ class TimePhaseMarginalization:
         parameters.update(self.get_sky_frame_parameters(parameters))
         return parameters
 
+    # --- the projection time --------------------------------------------------
+
+    def _relative_delays(self, ra, dec):
+        """The detectors' delays from the time reference (s) for a source at
+        (ra, dec), at the projection time (the Earth's rotation over the
+        window moves them by < 1 ns)."""
+        t = self._t_project
+        delays = np.array([ifo.time_delay_from_geocenter(ra, dec, t)
+                           for ifo in self.interferometers])
+        if self.reference_ifo is not None:
+            delays -= self.reference_ifo.time_delay_from_geocenter(ra, dec, t)
+        return delays
+
+    def _sky(self, parameters):
+        """The point's (ra, dec), its time at the projection time."""
+        sky = self.get_sky_frame_parameters(
+            dict(parameters, **{self._time_key: self._t_project}))
+        return float(sky["ra"]), float(sky["dec"])
+
+    def _set_projection_sky(self, point):
+        """The projection point's sky position, its delays and the
+        detectors' timing weights there: rho^2 f_rms^2 of the harmonics, the
+        inverse variances of the arrival times up to a common factor."""
+        parameters = self._reference_parameters(point, self._t_project)
+        polarizations = self.waveform_generator.frequency_domain_strain(parameters)
+        if polarizations is None or not _is_harmonics(polarizations):
+            raise ValueError("no harmonics at the projection point")
+        keys = sorted(polarizations, key=int)
+        weights = []
+        for ifo in self.interferometers:
+            index, _, w, f = self._data_terms(ifo)
+            s = self._project_harmonics(polarizations, keys, ifo, parameters, index)
+            weights.append(float(np.sum(np.abs(s) ** 2 * (w * f ** 2))))
+        weights = np.array(weights)
+        if not (np.all(np.isfinite(weights)) and weights.sum() > 0):
+            raise ValueError(f"no signal at the projection point: timing weights {weights}")
+        ra, dec = self._sky(point)
+        self._projection_sky = (ra, dec)
+        self._timing_weights = weights / weights.sum()
+        self._projection_delays = self._relative_delays(ra, dec)
+        logger.info(
+            "Per-point projection times: timing weights "
+            + ", ".join(f"{ifo.name} {w:.3f}"
+                        for ifo, w in zip(self.interferometers, self._timing_weights)))
+
+    def projection_centre(self, parameters):
+        """The time (of the time reference) the point is projected at: the
+        projection time, or with a projection point the time that moves the
+        point's arrival times to the projection point's (weighted), within
+        the window."""
+        if self._projection_sky is None:
+            return self._t_project
+        shift = self._timing_weights @ (self._projection_delays
+                                        - self._relative_delays(*self._sky(parameters)))
+        lo, hi = self._window
+        return float(np.clip(self._t_project + shift, lo, hi))
+
     def harmonic_data(self, parameters, polarizations=None, t_centre=None):
-        """The point's :class:`HarmonicData`, projected at ``t_centre`` (the
-        projection time by default), the parameters there and the harmonics
-        (None, None, None if the waveform failed)."""
-        t_centre = self._t_project if t_centre is None else float(t_centre)
+        """The point's :class:`HarmonicData`, projected at ``t_centre`` (by
+        default :meth:`projection_centre`), the parameters there and the
+        harmonics (None, None, None if the waveform failed)."""
+        t_centre = self.projection_centre(parameters) if t_centre is None else float(t_centre)
         parameters = self._reference_parameters(parameters, t_centre)
         if polarizations is None:
             polarizations = self.waveform_generator.frequency_domain_strain(parameters)
@@ -1109,7 +1189,7 @@ class TimePhaseMarginalization:
         """ln L ratio, not marginalised, at the times ``window centre + taus``
         (of the time reference) and the phases (and the parameters'
         luminosity_distance), from the harmonics projected at ``t_centre``
-        (the window's centre by default)."""
+        (by default :meth:`projection_centre`)."""
         parameters = _fallback_to_parameters(self, parameters)
         data, _, _ = self.harmonic_data(parameters, t_centre=t_centre)
         u = 1.0

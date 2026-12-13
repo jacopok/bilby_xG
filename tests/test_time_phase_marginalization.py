@@ -469,6 +469,74 @@ def test_projection_time_and_distance_reference():
             projection_time=T0 + 1)
 
 
+def _ring_point(ifos, injection, d_ra=1.0):
+    """A sky position with the injection's H1-L1 delay (on its ring) and
+    the geocentre time shift delta that keeps both arrival times."""
+    from scipy.optimize import brentq
+    h1, l1 = ifos
+
+    def lag(ra, dec):
+        return (h1.time_delay_from_geocenter(ra, dec, T0)
+                - l1.time_delay_from_geocenter(ra, dec, T0))
+
+    ra = injection["ra"] + d_ra
+    target = lag(injection["ra"], injection["dec"])
+    decs = np.linspace(-np.pi / 2 + 1e-6, np.pi / 2 - 1e-6, 721)
+    values = np.array([lag(ra, d) - target for d in decs])
+    i = int(np.flatnonzero(np.sign(values[:-1]) != np.sign(values[1:]))[0])
+    dec = brentq(lambda d: lag(ra, d) - target, decs[i], decs[i + 1], xtol=1e-14)
+    delta = (h1.time_delay_from_geocenter(injection["ra"], injection["dec"], T0)
+             - h1.time_delay_from_geocenter(ra, dec, T0))
+    return dict(injection, ra=ra, dec=dec), delta
+
+
+def test_projection_point_follows_the_sky(setup):
+    """With a projection point, a point on the injection's delay ring is
+    projected where its arrival times are the injection's (T0 + delta) and
+    is not projected again; projected at T0 it is; the marginal is the same."""
+    marginal, _, injection, _ = setup
+    point, delta = _ring_point(marginal.interferometers, injection)
+    assert abs(delta) > 2 * tpm.RECENTRE
+    fixed, placed = (tpm.TimePhaseMarginalizedGravitationalWaveTransient(
+        marginal.interferometers, marginal.waveform_generator, priors=_priors(), **kwargs)
+        for kwargs in (dict(projection_time=T0), dict(projection_point=injection)))
+    assert placed._t_project == fixed._t_project == T0
+    np.testing.assert_allclose(placed._timing_weights.sum(), 1.0)
+    assert np.all(placed._timing_weights > 0)
+    assert placed.projection_centre(injection) == pytest.approx(T0, abs=3e-7)
+    # both detectors' delays move by delta, the weights do not matter (to a
+    # float64 GPS time's 2.4e-7 s step)
+    assert placed.projection_centre(point) - T0 == pytest.approx(delta, abs=3e-7)
+    assert fixed.projection_centre(point) == T0
+    grid, _ = fixed._grid(point)
+    assert grid.peak[3] > tpm.RECENTRE_LNL
+    assert grid.data.offset == pytest.approx(delta, abs=5e-4)
+    assert abs(grid.data.offset - delta) > 1e-9          # recentred on its best cell
+    grid, _ = placed._grid(point)
+    assert grid.data.offset == pytest.approx(delta, abs=2e-7)   # GPS rounding only
+    assert placed.log_likelihood_ratio(point) == pytest.approx(
+        fixed.log_likelihood_ratio(point), abs=1e-5)
+
+
+def test_projection_point_with_a_detector_time_reference():
+    """With time_reference = H1 the H1 time is the one marginalised: a point
+    on the ring keeps it, so its projection time is the projection point's."""
+    bilby.core.utils.random.seed(5)
+    marginal, _, injection, priors = _setup(time_reference="H1")
+    point, delta = _ring_point(marginal.interferometers, injection)
+    placed = tpm.TimePhaseMarginalizedGravitationalWaveTransient(
+        marginal.interferometers, marginal.waveform_generator,
+        priors=_priors("H1_time", injection["H1_time"]), time_reference="H1",
+        projection_point=injection)
+    assert placed._t_project == injection["H1_time"]
+    assert placed.projection_centre(point) == pytest.approx(injection["H1_time"], abs=3e-7)
+    with pytest.raises(ValueError):
+        tpm.TimePhaseMarginalizedGravitationalWaveTransient(
+            marginal.interferometers, marginal.waveform_generator,
+            priors=_priors("H1_time", injection["H1_time"]), time_reference="H1",
+            projection_point={k: v for k, v in injection.items() if k != "H1_time"})
+
+
 def _scaled(data, k):
     return tpm.HarmonicData(data.ms, data.sign, k * data.x, data.first, data.delta_f,
                             k ** 2 * data.H, data.f_rms, data.offset, dd=data.dd)
