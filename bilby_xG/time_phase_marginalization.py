@@ -14,8 +14,9 @@ of the phase,
 as :func:`bilby_xG.source.lal_binary_black_hole_phase_harmonics` returns it
 (one entry per coprecessing |m|, s = +1 in bilby's convention for LAL's
 models; exact but for LAL's rounding noise in the (3, 2) mode of XHM/XPHM,
-which the harmonics freeze at the phase they are evaluated at: see there). With the harmonics evaluated once, at phase 0 and at the centre
-t_c of the time prior's window, and projected on each detector (s_{m,I}),
+which the harmonics freeze at the phase they are evaluated at: see there).
+With the harmonics evaluated once, at phase 0 and at the centre t_c of the
+time prior's window, and projected on each detector (s_{m,I}),
 
     z_m(tau) = sum_I (4/T) sum_f conj(d_I) s_{m,I} exp(-2 pi i f tau) / S_I,
     H_mm'    = sum_I (4/T) sum_f s_{m,I} conj(s_{m',I}) / S_I,
@@ -124,9 +125,8 @@ THRESHOLD = 40.0
 #: fewest phases on the grid
 MIN_PHASES = 16
 #: the grids' largest sizes, reached only by templates far louder than any
-#: signal (SNR ~1e3 at the grid's scale; e.g. a waveform's numerical blow-up,
-#: ~1e-4 of GW170817's prior with IMRPhenomXP_NRTidalv3). Such a point's
-#: ln L is bounded by Cauchy-Schwarz (|z_m| <= sqrt(<d, d> H_mm)): below
+#: signal (SNR ~1e3 at the grid's scale, e.g. a waveform's numerical
+#: blow-up). Such a point's ln L is bounded by Cauchy-Schwarz (|z_m| <= sqrt(<d, d> H_mm)): below
 #: NEGLIGIBLE_LNL the bound is returned as its ln L (no sampler can tell);
 #: otherwise the grids are capped (coarser than the conditional widths)
 MAX_TIMES = 2 ** 21
@@ -140,8 +140,6 @@ N_CANDIDATES = 64
 #: grid's uses, at most CACHE_CELLS cells (8 bytes each; DISTANCE_CACHE_CELLS
 #: with the distance, 48 bytes each); beyond these the cells are recomputed
 #: block by block, so the memory does not grow with the number of cells kept
-#: (it did, ~150 bytes a cell: in the GWTC runs a weak point with a template
-#: ~10 times louder at d_ref than the data allow kept ~1e8 cells, 12 GB)
 BLOCK = 2 ** 17
 CACHE_CELLS = 2 ** 20
 DISTANCE_CACHE_CELLS = 2 ** 19
@@ -176,8 +174,8 @@ RHO_MARGIN = 1.25
 #: than RHO_MARGIN (u + sigma_u) needs, u the best cell's (sigma_u = 1 /
 #: sqrt(<h, h>) its conditional width): a template much louder at d_ref than
 #: the data allow (the best u far below 1) needs the steps of the SNR at its
-#: u, not at d_ref. Without it the grid followed the SNR at d_ref, and a weak
-#: point (no cell pruned) kept ~(n_tau n_phase) ~ rho(d_ref)^2 cells
+#: u, not at d_ref, where a weak point (no cell pruned) would keep
+#: ~rho(d_ref)^2 cells
 RHO_SHRINK = 2.0
 #: rebuilds (recentring, louder or quieter signal) per point
 MAX_REBUILDS = 3
