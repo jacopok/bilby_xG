@@ -405,6 +405,29 @@ class BatchedRelativeBinningLikelihood(Likelihood):
 
         from .likelihood import split_scheme_coefficients
 
+        values = self._edge_ratios(p, modes, time_to_merger, arrays)
+        if self.split:
+            fast, slow = values
+            r0, r1 = split_scheme_coefficients(fast, slow, arrays["bin_widths"])
+        else:
+            r0 = 0.5 * (values[..., 1:] + values[..., :-1])
+            r1 = (values[..., 1:] - values[..., :-1]) / arrays["bin_widths"]
+        d_inner_h = jnp.sum(arrays["a0"] * jnp.conj(r0) + arrays["a1"] * jnp.conj(r1),
+                            axis=(0, 1))
+        h_inner_h = jnp.sum(
+            arrays["b0"] * r0[:, :, None] * jnp.conj(r0[:, None, :])
+            + arrays["b1"] * (r0[:, :, None] * jnp.conj(r1[:, None, :])
+                              + jnp.conj(r0[:, None, :]) * r1[:, :, None])
+            + arrays["b2"] * r1[:, :, None] * jnp.conj(r1[:, None, :]), axis=(0, 1, 2))
+        return jnp.real(d_inner_h), jnp.real(h_inner_h)
+
+    def _edge_ratios(self, p, modes, time_to_merger, arrays):
+        """Each detector's and mode's response at the bin edges over the
+        fiducial's, ``(ifo, mode, edge)`` (with the calibration); with
+        ``precessing_scheme="split"``, ``(fast ratio, slow)``, each
+        ``(ifo, mode, edge)`` (the calibration in ``slow``)."""
+        import jax.numpy as jnp
+
         f = arrays["frequencies"]
         ifo_time = p["elapsed"]
         earth_rotation = self._flags[0] or self._flags[1]
@@ -454,22 +477,11 @@ class BatchedRelativeBinningLikelihood(Likelihood):
             slow = factors[:, :, 1]
             if calibration is not None:
                 slow = slow * calibration[:, None, :]
-            r0, r1 = split_scheme_coefficients(
-                factors[:, :, 0] / arrays["reference"], slow, arrays["bin_widths"])
-        else:
-            ratio = jnp.stack(ratios) / arrays["reference"]  # (ifo, mode, edge)
-            if calibration is not None:
-                ratio = ratio * calibration[:, None, :]
-            r0 = 0.5 * (ratio[..., 1:] + ratio[..., :-1])
-            r1 = (ratio[..., 1:] - ratio[..., :-1]) / arrays["bin_widths"]
-        d_inner_h = jnp.sum(arrays["a0"] * jnp.conj(r0) + arrays["a1"] * jnp.conj(r1),
-                            axis=(0, 1))
-        h_inner_h = jnp.sum(
-            arrays["b0"] * r0[:, :, None] * jnp.conj(r0[:, None, :])
-            + arrays["b1"] * (r0[:, :, None] * jnp.conj(r1[:, None, :])
-                              + jnp.conj(r0[:, None, :]) * r1[:, :, None])
-            + arrays["b2"] * r1[:, :, None] * jnp.conj(r1[:, None, :]), axis=(0, 1, 2))
-        return jnp.real(d_inner_h), jnp.real(h_inner_h)
+            return factors[:, :, 0] / arrays["reference"], slow
+        ratio = jnp.stack(ratios) / arrays["reference"]  # (ifo, mode, edge)
+        if calibration is not None:
+            ratio = ratio * calibration[:, None, :]
+        return ratio
 
     def _inputs(self, parameters):
         """Converted parameter arrays for the JAX function."""
