@@ -409,10 +409,11 @@ def test_distance_posterior_sample_and_pickle(distance_setup):
     assert copy_.log_likelihood_ratio(point) == distance.log_likelihood_ratio(point)
 
 
-def test_distance_tables_on_noise():
+def test_distance_tables_on_noise(monkeypatch):
     """Points the data do not favour keep most of the grid: the cells'
     masses then come from per-phase tables in a (cubic Hermite), against the
-    sums on the shared nodes."""
+    sums on the shared nodes (the cells, ~8e5, held for the comparison)."""
+    monkeypatch.setattr(tpm, "DISTANCE_CACHE_CELLS", 2 ** 21)
     bilby.core.utils.random.seed(3)
     marginal, _, injection, _ = _setup(injection=dict(INJECTION, luminosity_distance=1e5))
     priors = _priors()
@@ -581,3 +582,130 @@ def test_distance_window_clipped_at_the_prior_edge():
     distance = dm.sample_distance(a, b, d_ref, 100.0, 10000.0, prior.ln_prob,
                                   rng=np.random.default_rng(1))
     assert 100 <= distance <= 10000
+
+
+# --- memory ------------------------------------------------------------------
+
+def _traced(f, *args):
+    """f(*args) and the peak memory traced while it runs (numpy's arrays
+    included), in bytes above what was held before."""
+    import tracemalloc
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        before = tracemalloc.get_traced_memory()[0]
+        value = f(*args)
+        return value, tracemalloc.get_traced_memory()[1] - before
+    finally:
+        if not tracing:
+            tracemalloc.stop()
+
+
+def test_chirp_z_in_chunks(setup, monkeypatch):
+    """z_m on the tau grid in chunks (each chunk's start a phase on x) is
+    the transform of the whole grid, with and without a projection offset."""
+    marginal, _, injection, _ = setup
+    for t_centre in (None, T0 + 0.013):
+        data, _, _ = marginal.harmonic_data(injection, t_centre=t_centre)
+        tau_0, step, n = -0.01, 7.3e-6, 300
+        whole = data.z_on_grid(tau_0, step, n)
+        with monkeypatch.context() as patch:
+            patch.setattr(tpm, "TIME_CHUNK", 64)
+            chunked = data.z_on_grid(tau_0, step, n)
+        np.testing.assert_allclose(chunked, whole, rtol=0, atol=1e-10 * np.abs(whole).max())
+
+
+@pytest.mark.parametrize("with_distance", [False, True])
+def test_cells_streamed_as_held(setup, distance_setup, monkeypatch, with_distance):
+    """With the cells not held (tiny caches, small blocks), the marginal,
+    the best cell and the cells drawn are those of the held cells."""
+    if with_distance:
+        likelihood, _, injection, _, _, _ = distance_setup
+        point = dict(injection, luminosity_distance=likelihood._distance.d_ref)
+    else:
+        likelihood, _, point, _ = setup
+    held, _ = likelihood._grid(point)
+    assert held._fits()
+    row, col, mass = held._all_cells()
+    n_phase = len(held.phases)
+    dense = np.full(len(held.keep) * n_phase, -np.inf)
+    dense[row * n_phase + col] = mass - logsumexp(mass)
+    monkeypatch.setattr(tpm, "BLOCK", n_phase)
+    monkeypatch.setattr(tpm, "CACHE_CELLS", 10)
+    monkeypatch.setattr(tpm, "DISTANCE_CACHE_CELLS", 10)
+    streamed = likelihood.time_phase_grid(held.data, held.rho_scale)
+    assert not streamed._fits()
+    assert len(list(streamed._mass_blocks())) > 10
+    if with_distance:
+        with pytest.raises(MemoryError):
+            streamed.cell_ln_mass
+    assert streamed.log_marginal() == pytest.approx(held.log_marginal(), abs=1e-10)
+    np.testing.assert_allclose(streamed.best(), held.best(), rtol=1e-12, atol=1e-12)
+    rows, cols, ln_p = streamed._draw_cells(np.random.default_rng(1), 20000)
+    np.testing.assert_allclose(ln_p, dense[rows * n_phase + cols], rtol=0, atol=1e-9)
+    # the rows drawn (taus) against the held cells' masses summed over phase
+    p_row = np.exp(logsumexp(dense.reshape(-1, n_phase), axis=1))
+    model = np.cumsum(p_row) / p_row.sum()
+    empirical = np.cumsum(np.bincount(rows, minlength=len(p_row))) / len(rows)
+    assert np.abs(model - empirical).max() < 1.63 / np.sqrt(len(rows))
+    tau, phase, distance = streamed.sample(np.random.default_rng(2))
+    assert held.taus[held.keep[0]] - held.step <= tau <= held.taus[held.keep[-1]] + held.step
+    assert (distance is not None) == with_distance
+
+
+def test_template_loud_at_d_ref_rebuilt_coarser(distance_setup):
+    """The reference distance at the prior's nearest, 5 times nearer than
+    the signal: the template is that much louder at d_ref than the data
+    allow (best u ~0.2). The grid is rebuilt coarser, for the SNR at its u,
+    and the marginal is that with d_ref at the prior's median."""
+    distance, _, injection, _, _, _ = distance_setup
+    priors = _priors()
+    priors["luminosity_distance"] = DISTANCE_PRIOR
+    near = tpm.TimePhaseMarginalizedGravitationalWaveTransient(
+        distance.interferometers, distance.waveform_generator, priors=priors,
+        distance_marginalization=True, distance_reference=DISTANCE_PRIOR.minimum)
+    point = dict(injection, luminosity_distance=near._distance.d_ref)
+    grid, _ = near._grid(point)
+    u = grid.best()[2]
+    assert u == pytest.approx(DISTANCE_PRIOR.minimum / injection["luminosity_distance"], rel=0.15)
+    assert grid.rho_scale < 2 * tpm.RHO_MARGIN * u
+    fine = near.time_phase_grid(grid.data, 1.0)
+    assert len(fine.taus) * len(fine.phases) > 10 * len(grid.taus) * len(grid.phases)
+    expected = distance.log_likelihood_ratio(
+        dict(injection, luminosity_distance=distance._distance.d_ref))
+    assert near.log_likelihood_ratio(point) == pytest.approx(expected, abs=1e-5)
+
+
+def test_weak_loud_point_in_bounded_memory():
+    """Noise only, and a template of SNR ~50 at d_ref (its best u at the
+    prior's edge, ~0.2): no cell falls below the cut, so the grid for d_ref's
+    SNR keeps nearly all of its ~1e7 cells (~1.5 GB held, as in the GWTC
+    runs' workers that the kernel killed). The likelihood rebuilds it for
+    the SNR at its u (~10 times fewer cells), and even the fine grid's
+    marginal, streamed, needs tens of MB and agrees."""
+    bilby.core.utils.random.seed(3)
+    marginal, _, injection, _ = _setup(injection=dict(INJECTION, luminosity_distance=1e5))
+    point = dict(injection, mass_1=80.0, mass_2=70.0, ra=0.3, dec=0.5)
+    median = DISTANCE_PRIOR.rescale(0.5)
+    rho = marginal.harmonic_data(dict(point, luminosity_distance=median))[0].rho
+    d_ref = median * rho / 50
+    priors = _priors()
+    priors["luminosity_distance"] = DISTANCE_PRIOR
+    loud = tpm.TimePhaseMarginalizedGravitationalWaveTransient(
+        marginal.interferometers, marginal.waveform_generator, priors=priors,
+        distance_marginalization=True, distance_reference=d_ref)
+    point["luminosity_distance"] = d_ref
+    value, peak = _traced(loud.log_likelihood_ratio, point)
+    assert np.isfinite(value) and peak < 64e6
+    grid, _ = loud._grid(point)
+    assert grid.rho_scale < 0.5
+    data = grid.data
+    fine = loud.time_phase_grid(data, 1.0)
+    n_cells = len(fine.taus) * len(fine.phases)
+    assert n_cells > 5e6
+    fine_value, peak = _traced(fine.log_marginal)
+    assert fine._distance_stats()["n"] > 0.9 * n_cells and not fine._fits()
+    assert peak < 64e6 < 5 * 64e6 < 50 * n_cells
+    assert fine_value == pytest.approx(grid.log_marginal(), abs=1e-6)

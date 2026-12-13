@@ -63,10 +63,17 @@ best u, the union over the cells; chunks at most DISTANCE_CHUNK widths wide,
 or a fraction DISTANCE_RATIO of u at small u). The pruning bounds are
 maximised over u in the prior's range, so they stay rigorous. The grids'
 steps follow the SNR at the best cell's u (the grid is rebuilt when that is
-louder than the one it was built for). The distance of a posterior sample
+louder than the one it was built for, or much quieter: a template far louder
+at d_ref than the data allow is fitted far away). The distance of a posterior sample
 is drawn from its exact conditional at the (time, phase) drawn, whose
 sampling-importance resampling uses the distance marginal
 (:func:`bilby_xG.distance_marginalization.log_marginal`).
+
+Memory: a call holds z_m on the tau grid and the cells in blocks (BLOCK),
+keeping them between the grid's uses only when they are few (CACHE_CELLS,
+DISTANCE_CACHE_CELLS); otherwise every pass over them (the marginal, the
+posterior draw) recomputes them block by block. So the memory is bounded by
+the grid's tau size (MAX_TIMES), whatever the number of cells kept.
 """
 import copy
 from functools import lru_cache
@@ -101,16 +108,26 @@ MAX_PHASES = 2 ** 13
 NEGLIGIBLE_LNL = -1e4
 #: candidates per posterior sample (sampling-importance resampling)
 N_CANDIDATES = 64
-#: (tau, phase) cells per block of the product
-BLOCK = 2 ** 21
+#: memory: a likelihood call holds the grid's z_m(tau) (n_m x n_tau, at most
+#: MAX_TIMES), blocks of at most BLOCK (tau, phase) cells (each block's work
+#: arrays ~200 bytes a cell with the distance: ~25 MB) and, between the
+#: grid's uses, at most CACHE_CELLS cells (8 bytes each; DISTANCE_CACHE_CELLS
+#: with the distance, 48 bytes each); beyond these the cells are recomputed
+#: block by block, so the memory does not grow with the number of cells kept
+#: (it did, ~150 bytes a cell: in the GWTC runs a weak point with a template
+#: ~10 times louder at d_ref than the data allow kept ~1e8 cells, 12 GB)
+BLOCK = 2 ** 17
+CACHE_CELLS = 2 ** 20
+DISTANCE_CACHE_CELLS = 2 ** 19
+#: z_m(tau) is computed in chunks of at most this many taus (the chirp-z
+#: transform's work arrays are ~3 n_m (n_f + TIME_CHUNK) complex numbers)
+TIME_CHUNK = 2 ** 16
 #: project again at the best cell when it is this far (s) from the projection
 #: time and its ln L is over RECENTRE_LNL (the delays' drift costs ~1e-3 nats
 #: 50 ms away at SNR ~30, nothing for a point the data do not favour, whose
 #: best cell is anywhere in the window)
 RECENTRE = 1e-3
 RECENTRE_LNL = 20.0
-#: cells kept in memory between the grid's uses (else recomputed in blocks)
-CACHE_CELLS = 2 ** 23
 #: the tau lattices: their numbers of points, per octave
 TIME_STEPS_PER_OCTAVE = 8
 #: check_harmonics (relative to the largest harmonic): raise above the
@@ -129,20 +146,29 @@ DISTANCE_NODES = 8
 #: one it was built for, for this times that u
 RHO_REBUILD = 1.1
 RHO_MARGIN = 1.25
-#: rebuilds (recentring, louder signal) per point
+#: distance: rebuild the grid coarser when it is over RHO_SHRINK times finer
+#: than RHO_MARGIN (u + sigma_u) needs, u the best cell's (sigma_u = 1 /
+#: sqrt(<h, h>) its conditional width): a template much louder at d_ref than
+#: the data allow (the best u far below 1) needs the steps of the SNR at its
+#: u, not at d_ref. Without it the grid followed the SNR at d_ref, and a weak
+#: point (no cell pruned) kept ~(n_tau n_phase) ~ rho(d_ref)^2 cells
+RHO_SHRINK = 2.0
+#: rebuilds (recentring, louder or quieter signal) per point
 MAX_REBUILDS = 3
 #: distance: with many cells (weak signals keep most of the grid), the cells'
 #: ln mass F(a) is tabulated per phase (b), with its derivative E[u], and
 #: interpolated by cubic Hermite: steps of TABLE_STEP conditional widths in u
 #: (the error is ~ (step)^4 / 384 nats), used when the table has fewer than
-#: TABLE_FRACTION of the cells' points
+#: TABLE_FRACTION of the cells' points and at most TABLE_MAX (memory: 16
+#: bytes a point)
 TABLE_STEP = 0.04
 TABLE_FRACTION = 0.25
+TABLE_MAX = 2 ** 21
 
 _LEGENDRE = roots_legendre(DISTANCE_NODES)
 
 
-@lru_cache(maxsize=32)
+@lru_cache(maxsize=16)
 def _chirp_z(n_in, n_out, w, a):
     return CZT(n_in, n_out, w, a)
 
@@ -193,16 +219,30 @@ class HarmonicData:
         self.m_rms = float(np.sqrt(np.sum(ms ** 2 * power) / max(np.sum(power), 1e-300)))
 
     def z_on_grid(self, tau_0, step, n):
-        """z_m(tau_0 + j step), j < n, by a chirp-z transform (cached per
-        lattice: the projection's offset goes into x as a phase)."""
+        """z_m(tau_0 + j step), j < n, by chirp-z transforms (cached per
+        lattice: the projection's offset goes into x as a phase), on chunks
+        of at most TIME_CHUNK taus (a chunk's start goes into x as a phase
+        too, so one transform serves every chunk)."""
         x = self.x
         if self.offset:
             f = (self.first + np.arange(x.shape[1])) * self.delta_f
             x = x * np.exp(2j * np.pi * f * self.offset)
-        transform = _chirp_z(x.shape[1], int(n), complex(np.exp(-2j * np.pi * self.delta_f * step)),
+        n = int(n)
+        chunk = min(n, TIME_CHUNK)
+        transform = _chirp_z(x.shape[1], chunk, complex(np.exp(-2j * np.pi * self.delta_f * step)),
                              complex(np.exp(2j * np.pi * self.delta_f * tau_0)))
-        taus = tau_0 + step * np.arange(n)
-        return transform(x, axis=-1) * np.exp(-2j * np.pi * self.first * self.delta_f * taus)
+        if chunk == n:
+            taus = tau_0 + step * np.arange(n)
+            return transform(x, axis=-1) * np.exp(-2j * np.pi * self.first * self.delta_f * taus)
+        out = np.empty((x.shape[0], n), dtype=complex)
+        index = np.arange(x.shape[1])
+        for start in range(0, n, chunk):
+            size = min(chunk, n - start)
+            shifted = x * np.exp(-2j * np.pi * self.delta_f * step * start * index)
+            taus = tau_0 + step * (start + np.arange(size))
+            out[:, start:start + size] = transform(shifted, axis=-1)[:, :size] * np.exp(
+                -2j * np.pi * self.first * self.delta_f * taus)
+        return out
 
     def z_at(self, taus, block=64):
         """z_m(tau) by direct sums (n_m, len(taus))."""
@@ -334,7 +374,15 @@ class TimePhaseGrid:
     """The (tau, phase) grid of one point and its cells' masses (ln L + ln
     prior, or with ``distance`` (a :class:`DistancePrior`) the distance
     marginal + ln prior). ``rho_scale``: the grids' steps are for the SNR
-    rho_scale times that of the data (the harmonics at d_ref)."""
+    rho_scale times that of the data (the harmonics at d_ref).
+
+    Building it computes z_m on the tau grid, the cut and the taus kept, and
+    ``peak``, the best cell among those of the few taus with the highest
+    bounds: (tau, phase, u, ln L there, <h, h> there), u the profile's
+    (1 without the distance), enough to decide a rebuild. The cells
+    themselves are computed on first use, in blocks of at most BLOCK, and
+    kept only up to CACHE_CELLS (DISTANCE_CACHE_CELLS): the memory does not
+    grow with their number."""
 
     def __init__(self, data, tau_lo, tau_hi, ln_time_prior, oversample_time=OVERSAMPLE_TIME,
                  oversample_phase=OVERSAMPLE_PHASE, threshold=THRESHOLD, distance=None,
@@ -360,24 +408,42 @@ class TimePhaseGrid:
         z = data.z_on_grid(tau_lo, self.step, len(self.taus))
         ms = data.ms
         slack = np.pi / n_phase * np.sum(np.abs(ms[:, None] - ms[None, :]) * np.abs(data.H))
-        dh_bound = np.sum(np.abs(z), axis=0)
         hh_bound = max(self.hh.min() - slack, 0.0)
-        top = np.argsort(self._bound(dh_bound, hh_bound) + self.ln_w)[-8:]
+        bound = self._bound(np.sum(np.abs(z), axis=0), hh_bound) + self.ln_w
+        top = np.argsort(bound)[-8:]
         a_top = self._a(z[:, top])
         if distance is None:
-            best = np.max(a_top - self.hh / 2 + self.ln_w[top, None])
+            u_top = np.ones_like(a_top)
+            g = a_top - self.hh / 2 + self.ln_w[top, None]
         else:
-            j, l = np.unravel_index(np.argmax(
-                self._bound(a_top, self.hh) + self.ln_w[top, None]), a_top.shape)
+            u_top, g = distance.profile(a_top, self.hh)
+            g = g + self.ln_w[top, None]
+        j, l = np.unravel_index(np.argmax(g), g.shape)
+        lnl = float(g[j, l] - self.ln_w[top[j]])
+        self.peak = (float(self.taus[top[j]]), float(self.phases[l]), float(u_top[j, l]),
+                     lnl, float(self.hh[l]))
+        if distance is None:
+            best = float(g[j, l])
+        else:
             best = self.ln_w[top[j]] + float(distance.log_marginal(a_top[j, l], self.hh[l]))
         self.cut = best - threshold
         if not np.isfinite(self.cut):  # a failed quadrature: keep every cell (exact, slower)
             logger.warning(f"non-finite best cell ({best}): no pruning")
             self.cut = -np.inf
-        self.keep = np.flatnonzero(self._bound(dh_bound, hh_bound) + self.ln_w >= self.cut)
-        self.z = z[:, self.keep]
-        if distance is not None:
-            self._distance_cells()
+        self.keep = np.flatnonzero(bound >= self.cut)
+        # the kept taus' z: a copy if it is at most half of z, else compacted
+        # in place (keep is increasing: a chunk's sources are at or after its
+        # destination, and read before written)
+        if 2 * len(self.keep) <= len(self.taus):
+            z = z[:, self.keep]
+        elif len(self.keep) < len(self.taus):
+            for i in range(0, len(self.keep), TIME_CHUNK):
+                rows = self.keep[i:i + TIME_CHUNK]
+                z[:, i:i + len(rows)] = z[:, rows]
+            z = z[:, :len(self.keep)]
+        self.z = z
+        self._stats = None
+        self._cache = None
 
     def _bound(self, a, b):
         """The largest ln L over the distance prior for a, b (ln L itself
@@ -392,6 +458,11 @@ class TimePhaseGrid:
     def _cells(self, z):
         return self._a(z) - self.hh / 2
 
+    def _rows(self):
+        """Slices of keep's rows, at most BLOCK cells each."""
+        rows = max(1, BLOCK // len(self.phases))
+        return [slice(i, i + rows) for i in range(0, len(self.keep), rows)]
+
     def blocks(self):
         """(rows of keep, ln L + ln w) in blocks of at most BLOCK cells
         (without distance marginalisation; kept after the first pass if
@@ -400,54 +471,162 @@ class TimePhaseGrid:
         if cache is not None:
             yield from cache
             return
-        rows = max(1, BLOCK // len(self.phases))
         keep = len(self.keep) * len(self.phases) <= CACHE_CELLS
         out = []
-        for i in range(0, len(self.keep), rows):
-            block = (i, self._cells(self.z[:, i:i + rows])
-                     + self.ln_w[self.keep[i:i + rows], None])
+        for s in self._rows():
+            block = (s.start, self._cells(self.z[:, s]) + self.ln_w[self.keep[s], None])
             if keep:
                 out.append(block)
             yield block
         if keep:
             self._blocks = out
 
-    def _distance_cells(self):
-        """The cells whose bound over the distance passes the cut: rows of
-        keep, columns of phases, a, their best u and their bounds."""
-        rows_per_block = max(1, BLOCK // len(self.phases))
-        row, col, a, u, bound = [], [], [], [], []
-        for i in range(0, len(self.keep), rows_per_block):
-            a_block = self._a(self.z[:, i:i + rows_per_block])
-            ln_w = self.ln_w[self.keep[i:i + rows_per_block], None]
+    # --- distance marginalisation: the cells over the cut, in blocks -------
+
+    def _distance_blocks(self):
+        """Per block of keep's rows, the cells whose bound over the distance
+        passes the cut: rows of keep, columns of phases, a, best u, bound."""
+        for s in self._rows():
+            a_block = self._a(self.z[:, s])
             u_block, g = self.distance.profile(a_block, self.hh)
-            g = g + ln_w
+            g += self.ln_w[self.keep[s], None]
             r, c = np.nonzero(g >= self.cut)
-            row.append(r + i)
-            col.append(c)
-            a.append(a_block[r, c])
-            u.append(u_block[r, c])
-            bound.append(g[r, c])
-        self.cell_row, self.cell_col = np.concatenate(row), np.concatenate(col)
-        self.cell_a, self.cell_u = np.concatenate(a), np.concatenate(u)
-        self.cell_bound = np.concatenate(bound)
-        self._cell_ln_mass = None
+            yield r + s.start, c, a_block[r, c], u_block[r, c], g[r, c]
+
+    def _distance_stats(self):
+        """One pass over the cells: their number, the window in u and the
+        narrowest conditional width (the nodes), the range of a (the
+        tables), the best cell by the bound; the cells themselves (row,
+        col, a, u, bound) if there are at most DISTANCE_CACHE_CELLS."""
+        if self._stats is not None:
+            return self._stats
+        n, lo, hi, sigma_min = 0, np.inf, -np.inf, np.inf
+        a_lo, a_hi = np.inf, -np.inf
+        best = (-np.inf, 0, 0, 0.0)
+        cached = []
+        for row, col, a, u, bound in self._distance_blocks():
+            if not len(a):
+                continue
+            n += len(a)
+            sigma = 1 / np.sqrt(np.maximum(self.hh[col], 1e-300))
+            lo = min(lo, float(np.min(u - K_SIGMA * sigma)))
+            hi = max(hi, float(np.max(u + K_SIGMA * sigma)))
+            sigma_min = min(sigma_min, float(sigma.min()))
+            a_lo, a_hi = min(a_lo, float(a.min())), max(a_hi, float(a.max()))
+            i = int(np.argmax(bound))
+            if bound[i] > best[0]:
+                best = (float(bound[i]), int(row[i]), int(col[i]), float(u[i]))
+            if cached is not None:
+                cached.append((row, col, a, u, bound))
+                if n > DISTANCE_CACHE_CELLS:
+                    cached = None
+        if cached is not None:
+            cached = tuple(np.concatenate([c[k] for c in cached]) if cached
+                           else np.empty(0, dtype=int if k < 2 else float) for k in range(5))
+        self._stats = dict(n=n, lo=lo, hi=hi, sigma=sigma_min, a_lo=a_lo, a_hi=a_hi, best=best,
+                           cells=cached)
+        return self._stats
+
+    def _distance_nodes(self):
+        """The shared Gauss-Legendre nodes in u (self.u_nodes), ln (weight x
+        prior) and the per-phase tables of the cells' ln mass (None when the
+        tables would not be much smaller than the cells)."""
+        if "_nodes" not in self.__dict__:
+            stats = self._distance_stats()
+            self.u_nodes, ln_q = self.distance.nodes(stats["lo"], stats["hi"], stats["sigma"])
+            self._nodes = (ln_q, self._mass_table(ln_q, stats["a_lo"], stats["a_hi"], stats["n"]))
+        return self._nodes
+
+    def _mass_table(self, ln_q, lo, hi, n_cells):
+        """Per phase (b), the ln mass F(a) and its derivative on a grid in a
+        over [lo, hi]; None when it would have more than TABLE_FRACTION of
+        the cells' points."""
+        b = self.hh
+        sigma = 1 / np.sqrt(np.maximum(b.min(), 1e-300))
+        n = int(np.ceil((hi - lo) * sigma / TABLE_STEP)) + 2
+        if len(b) * n > min(TABLE_FRACTION * n_cells, TABLE_MAX):
+            return None
+        h = max((hi - lo) / (n - 1), 1e-12)
+        f, df = np.empty(len(b) * n), np.empty(len(b) * n)
+        rows = max(1, BLOCK // n)
+        for i in range(0, len(b), rows):
+            phases = b[i:i + rows]
+            grid = np.broadcast_to(lo + h * np.arange(n), (len(phases), n))
+            s = slice(i * n, (i + len(phases)) * n)
+            f[s], df[s] = self._node_sums(grid.ravel(), np.repeat(phases, n), ln_q,
+                                          derivative=True)
+        return lo, h, n, f, df
+
+    @staticmethod
+    def _table_lookup(table, a, col):
+        """The cells' (a, col) ln masses from the tables (cubic Hermite)."""
+        lo, h, n, f, df = table
+        x = (a - lo) / h
+        j = np.clip(x.astype(np.int64), 0, n - 2)
+        x -= j
+        index = col * n + j
+        f0, f1 = f[index], f[index + 1]
+        d0, d1 = df[index] * h, df[index + 1] * h
+        # cubic Hermite: f0 + x (d0 + x (3 (f1 - f0) - 2 d0 - d1 + x (2 (f0 - f1) + d0 + d1)))
+        delta = f1 - f0
+        out = 2 * (-delta) + d0 + d1
+        out *= x
+        out += 3 * delta - 2 * d0 - d1
+        out *= x
+        out += d0
+        out *= x
+        out += f0
+        return out
+
+    def _distance_masses(self, row, col, a):
+        """The cells' ln masses (+ ln w), on the shared nodes."""
+        ln_q, table = self._distance_nodes()
+        if table is not None:
+            mass = self._table_lookup(table, a, col)
+        else:
+            mass = self._node_sums(a, self.hh[col], ln_q)[0]
+        return mass + self.ln_w[self.keep[row]]
+
+    def _held(self):
+        """The cached cells (distance), raising if there are too many."""
+        cells = self._distance_stats()["cells"]
+        if cells is None:
+            raise MemoryError(f"{self._stats['n']} cells, over DISTANCE_CACHE_CELLS = "
+                              f"{DISTANCE_CACHE_CELLS}: they are not held")
+        return cells
+
+    @property
+    def cell_row(self):
+        return self._held()[0]
+
+    @property
+    def cell_col(self):
+        return self._held()[1]
+
+    @property
+    def cell_a(self):
+        return self._held()[2]
+
+    @property
+    def cell_u(self):
+        return self._held()[3]
+
+    @property
+    def cell_bound(self):
+        return self._held()[4]
 
     @property
     def cell_ln_mass(self):
-        """The cells' ln masses (distance marginalisation), on Gauss-Legendre
-        nodes in u shared by the cells (computed on first use)."""
-        if self._cell_ln_mass is None:
-            b = self.hh[self.cell_col]
-            sigma = 1 / np.sqrt(np.maximum(b, 1e-300))
-            self.u_nodes, ln_q = self.distance.nodes(
-                np.min(self.cell_u - K_SIGMA * sigma), np.max(self.cell_u + K_SIGMA * sigma),
-                sigma.min())
-            mass = self._tabulated_masses(ln_q)
-            if mass is None:
-                mass = self._node_sums(self.cell_a, b, ln_q)[0]
-            self._cell_ln_mass = mass + self.ln_w[self.keep[self.cell_row]]
-        return self._cell_ln_mass
+        """The held cells' ln masses (distance marginalisation), on
+        Gauss-Legendre nodes in u shared by the cells (computed on first
+        use)."""
+        if self._cache is None:
+            row, col, a = self._held()[:3]
+            self._cache = np.empty(len(a))
+            for i in range(0, len(a), BLOCK):
+                s = slice(i, i + BLOCK)
+                self._cache[s] = self._distance_masses(row[s], col[s], a[s])
+        return self._cache
 
     def _node_sums(self, a, b, ln_q, derivative=False):
         """ln sum_k q_k exp(u_k a - u_k^2 b / 2) for the pairs (a, b), and
@@ -471,52 +650,52 @@ class TimePhaseGrid:
         return out, mean
 
     def _tabulated_masses(self, ln_q):
-        """The cells' ln masses from per-phase tables in a (cubic Hermite);
-        None when the tables would not be much smaller than the cells."""
-        # every phase's table over the cells' whole range of a
-        b = self.hh
-        lo, hi = float(np.min(self.cell_a)), float(np.max(self.cell_a))
-        sigma = 1 / np.sqrt(np.maximum(b.min(), 1e-300))
-        n = int(np.ceil((hi - lo) * sigma / TABLE_STEP)) + 2
-        if len(b) * n > TABLE_FRACTION * len(self.cell_a):
-            return None
-        h = max((hi - lo) / (n - 1), 1e-12)
-        grid = np.broadcast_to(lo + h * np.arange(n), (len(b), n))
-        f, df = self._node_sums(grid.ravel(), np.repeat(b, n), ln_q, derivative=True)
-        x = (self.cell_a - lo) / h
-        j = np.clip(x.astype(np.int64), 0, n - 2)
-        x -= j
-        index = self.cell_col * n + j
-        f0, f1 = f[index], f[index + 1]
-        d0, d1 = df[index] * h, df[index + 1] * h
-        # cubic Hermite: f0 + x (d0 + x (3 (f1 - f0) - 2 d0 - d1 + x (2 (f0 - f1) + d0 + d1)))
-        delta = f1 - f0
-        out = 2 * (-delta) + d0 + d1
-        out *= x
-        out += 3 * delta - 2 * d0 - d1
-        out *= x
-        out += d0
-        out *= x
-        out += f0
-        return out
+        """The held cells' ln masses from per-phase tables in a (cubic
+        Hermite); None when the tables would not be much smaller than the
+        cells."""
+        a, col = self.cell_a, self.cell_col
+        table = self._mass_table(ln_q, float(np.min(a)), float(np.max(a)), len(a))
+        return None if table is None else self._table_lookup(table, a, col)
+
+    # --- every kept cell ------------------------------------------------------
+
+    def _fits(self):
+        """Whether every kept cell is held in memory."""
+        if self.distance is not None:
+            return self._distance_stats()["cells"] is not None
+        return len(self.keep) * len(self.phases) <= CACHE_CELLS
+
+    def _mass_blocks(self):
+        """Every kept cell, in blocks: rows of keep, columns of phases, ln
+        mass (ln L + ln w, or the distance marginal + ln w)."""
+        if self.distance is not None:
+            if self._fits():
+                yield self.cell_row, self.cell_col, self.cell_ln_mass
+                return
+            for row, col, a, _, _ in self._distance_blocks():
+                if len(a):
+                    yield row, col, self._distance_masses(row, col, a)
+            return
+        n_phase = len(self.phases)
+        for i, cells in self.blocks():
+            row, col = np.divmod(np.arange(cells.size), n_phase)
+            yield row + i, col, cells.ravel()
 
     def _all_cells(self):
-        """Every kept cell: rows of keep, columns of phases, ln mass."""
-        if self.distance is not None:
-            return self.cell_row, self.cell_col, self.cell_ln_mass
-        cells = np.concatenate([c.ravel() for _, c in self.blocks()])
-        row, col = np.divmod(np.arange(len(cells)), len(self.phases))
-        return row, col, cells
+        """Every kept cell: rows of keep, columns of phases, ln mass (only
+        when they are held: see _fits)."""
+        blocks = list(self._mass_blocks())
+        return tuple(np.concatenate([b[k] for b in blocks]) for k in range(3))
 
     def best(self):
         """The tau and the phase of the best cell, its u (1 without distance
         marginalisation; with it, the best by the bound over u) and its ln L
         (maximised over u)."""
         if self.distance is not None:
-            i = int(np.argmax(self.cell_bound))
-            row = self.keep[self.cell_row[i]]
-            return (float(self.taus[row]), float(self.phases[self.cell_col[i]]),
-                    float(self.cell_u[i]), float(self.cell_bound[i] - self.ln_w[row]))
+            bound, r, c, u = self._distance_stats()["best"]
+            row = self.keep[r]
+            return (float(self.taus[row]), float(self.phases[c]), u,
+                    float(bound - self.ln_w[row]))
         best, tau, phase, lnl = -np.inf, 0.0, 0.0, -np.inf
         for i, cells in self.blocks():
             j = np.unravel_index(np.argmax(cells), cells.shape)
@@ -531,30 +710,57 @@ class TimePhaseGrid:
         return self.best()[0]
 
     def log_marginal(self):
-        if self.distance is not None:
+        if self.distance is None:
+            total = _logsumexp(np.array([_logsumexp(cells) for _, cells in self.blocks()]))
+        elif self._distance_stats()["n"] == 0:
+            return -np.inf
+        elif self._fits():
             total = _logsumexp(self.cell_ln_mass)
         else:
-            total = _logsumexp(np.array([_logsumexp(cells) for _, cells in self.blocks()]))
+            total = _logsumexp(np.array([_logsumexp(mass) for _, _, mass in self._mass_blocks()]))
         return float(total - np.log(len(self.phases)))
+
+    def _draw_cells(self, rng, n):
+        """n cells drawn by their masses: rows of keep, columns of phases
+        and ln (mass / total). With the cells held, from all of them at
+        once; else a block by its total mass, then a cell inside it (the
+        same distribution, two passes over the blocks)."""
+        if self._fits():
+            row, col, cells = self._all_cells()
+            p = np.exp(cells - logsumexp(cells))
+            chosen = rng.choice(len(cells), size=n, p=p / p.sum())
+            with np.errstate(divide="ignore"):
+                return row[chosen], col[chosen], np.log(p[chosen])
+        totals = np.array([logsumexp(mass) for _, _, mass in self._mass_blocks()])
+        total = logsumexp(totals)
+        q = np.exp(totals - total)
+        which = rng.choice(len(totals), size=n, p=q / q.sum())
+        rows, cols, ln_p = np.empty(n, dtype=int), np.empty(n, dtype=int), np.empty(n)
+        for k, (row, col, mass) in enumerate(self._mass_blocks()):
+            here = np.flatnonzero(which == k)
+            if not len(here):
+                continue
+            p = np.exp(mass - totals[k])
+            chosen = rng.choice(len(mass), size=len(here), p=p / p.sum())
+            rows[here], cols[here], ln_p[here] = row[chosen], col[chosen], mass[chosen] - total
+        return rows, cols, ln_p
 
     def sample(self, rng, n_candidates=N_CANDIDATES):
         """One (tau, phase) from the conditional, by sampling-importance
         resampling of uniform jitters inside cells drawn from the grid, and
         with distance marginalisation a distance from its conditional there
         (else None)."""
-        row, col, cells = self._all_cells()
-        p = np.exp(cells - logsumexp(cells))
+        row, col, ln_p = self._draw_cells(rng, n_candidates)
         n_phase = len(self.phases)
-        chosen = rng.choice(len(cells), size=n_candidates, p=p / p.sum())
-        taus = self.taus[self.keep[row[chosen]]] + (rng.uniform(size=n_candidates) - 0.5) * self.step
-        phases = self.phases[col[chosen]] + (rng.uniform(size=n_candidates) - 0.5) * 2 * np.pi / n_phase
+        taus = self.taus[self.keep[row]] + (rng.uniform(size=n_candidates) - 0.5) * self.step
+        phases = self.phases[col] + (rng.uniform(size=n_candidates) - 0.5) * 2 * np.pi / n_phase
         a, b = self.data.terms(taus, phases)
         with np.errstate(divide="ignore"):
             if self.distance is None:
                 target = a - b / 2 + self.ln_time_prior(taus)
             else:
                 target = self.distance.log_marginal(a, b) + self.ln_time_prior(taus)
-            log_q = np.log(p[chosen]) - np.log(self.step * 2 * np.pi / n_phase)
+            log_q = ln_p - np.log(self.step * 2 * np.pi / n_phase)
         log_w = target - log_q
         if not np.any(np.isfinite(log_w)):
             i = 0
@@ -836,7 +1042,9 @@ class TimePhaseMarginalization:
         """The point's grid: projected again at its best cell if that is
         more than RECENTRE from the projection time, and rebuilt for the SNR
         at the best cell's distance if that is over RHO_REBUILD times the
-        one the grid is for; None if the waveform failed."""
+        one the grid is for, or under 1 / RHO_SHRINK times it (the SNR at u
+        plus a conditional width: see RHO_SHRINK); None if the waveform
+        failed."""
         data, reference, polarizations = self.harmonic_data(parameters)
         if data is None:
             return None, None
@@ -846,16 +1054,22 @@ class TimePhaseMarginalization:
         rho_scale = 1.0
         grid = self.time_phase_grid(data, rho_scale)
         for _ in range(MAX_REBUILDS):
-            tau, _, u, lnl = grid.best()
+            # the peak (the best cell of the taus with the highest bounds),
+            # not the best of every cell: a grid rebuilt never holds its cells
+            tau, _, u, lnl, b = grid.peak
             recentre = abs(tau - data.offset) > RECENTRE and lnl > RECENTRE_LNL
             louder = u > RHO_REBUILD * rho_scale
-            if not (recentre or louder):
+            needed = RHO_MARGIN * (u + 1 / np.sqrt(max(b, 1e-300)))
+            quieter = self._distance is not None and RHO_SHRINK * needed < rho_scale
+            if not (recentre or louder or quieter):
                 break
             if recentre:
                 data, reference, _ = self.harmonic_data(
                     parameters, polarizations=polarizations, t_centre=self._t_mid + tau)
             if louder:
                 rho_scale = RHO_MARGIN * u
+            elif quieter:
+                rho_scale = needed
             grid = self.time_phase_grid(data, rho_scale)
         return grid, reference
 
