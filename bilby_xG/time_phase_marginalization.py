@@ -47,9 +47,30 @@ more than RECENTRE s from the window's centre, the harmonics (not the
 waveform) are projected again at it and the grid is rebuilt about it.
 (bilby's time marginalisation projects at the segment's start.)
 
-Posterior samples of (time, phase) are drawn from the grid's cells, with a
-uniform jitter inside the cell, and made exact by sampling-importance
-resampling against ln L(tau, phase) evaluated directly.
+Posterior samples (TimePhaseGrid.sample) use the factorisation
+p(tau, phase, u | theta) = p(tau, phase | theta) p(u | tau, phase, theta):
+
+* (tau, phase) jointly, by sampling-importance resampling (SIR). The
+  proposal q is piecewise constant on the grid's cells (built with steps of
+  the conditional widths over the reconstruction oversampling), each cell c
+  carrying its quadrature mass w_c, the terms whose sum is the marginal:
+  q = w_c / (h_tau h_phase sum w) inside cell c, zero in pruned cells (at
+  most N_tau N_phase exp(-threshold) of the mass). N_CANDIDATES points are
+  drawn from q (a cell by mass, a uniform point inside it); the target p
+  (time prior times ln L, or times the distance integral) is evaluated
+  exactly at each, and one is kept with probability proportional to p / q.
+  The kept point tends to p(tau, phase | theta) as N_CANDIDATES grows; at
+  finite N the error is O(Var_q(p / q) / N). q differs from p only by the
+  variation of ln p inside a cell: with steps sigma / k it has standard
+  deviation ~ x0 / (sqrt(12) k sigma) at x0 from the peak, so the weights'
+  relative variance over the posterior is ~ 1 / (12 k^2) per dimension
+  (0.01 for time and phase at k = 4), and the effective sample size is ~N.
+* Time and phase jointly rather than in turn: with higher modes they are
+  strongly correlated (a time shift moves harmonic m's phase by 2 pi f tau),
+  the joint grid is the one the marginal already uses (q costs nothing),
+  and the target at a candidate is one evaluation; a sequential draw would
+  need the phase marginal at each continuous tau candidate, a further
+  quadrature entering the samples.
 
 With ``distance_marginalization``, the harmonics are at the reference
 distance d_ref (the prior's median) and, with u = d_ref / d,
