@@ -2132,7 +2132,7 @@ def convert_to_mlgw_bns_parameters(parameters):
 def mlgw_bns_individual_modes(frequency_array, M, q, chi1z, chi2z, LambdaAl2,
                               LambdaBl2, distance, inclination,
                               coalescence_angle, **kwargs):
-    """Aligned-spin tidal BNS from the mlgw_bns surrogate of TEOBResumS, as
+    r"""Aligned-spin tidal BNS from the mlgw_bns surrogate of TEOBResumS, as
     per-mode plus/cross polarisations ``{"l,m": {"plus", "cross"}}``.
 
     Use with :func:`convert_to_mlgw_bns_parameters`. Evaluated on the
@@ -2155,7 +2155,7 @@ def mlgw_bns_individual_modes(frequency_array, M, q, chi1z, chi2z, LambdaAl2,
     reference time is another, see :func:`mlgw_bns_time_reference`.
 
     Each mode also carries its own time-frequency map, the time to merger
-    :math:`-t_{\\ell m}(f) = \\partial_f \\phi_{\\ell m} / 2\\pi` (``"time_to_merger"``),
+    :math:`-t_{\ell m}(f) = \partial_f \phi_{\ell m} / 2\pi` (``"time_to_merger"``),
     which the detector response follows instead of the post-Newtonian
     estimate (see
     :meth:`bilby_xG.interferometer.Interferometer.get_detector_response_for_frequency_dependent_antenna_response`).
