@@ -160,7 +160,7 @@ def transported(P, frequency):
     L = s0[6:9]
     R = _rz(np.arctan2(L[1], L[0])) @ _ry(np.arccos(np.clip(L[2] / np.linalg.norm(L), -1, 1)))
     chi1, chi2 = R.T @ (s0[0:3] / X1 ** 2), R.T @ (s0[3:6] / (1 - X1) ** 2)
-    # the azimuth enters TEOBResumS with the opposite sign (xg_pe's ps_teob_probe)
+    # the azimuth enters TEOBResumS with the opposite sign
     N = np.array([np.sin(P.inclination) * np.cos(-P.azimuth),
                   np.sin(P.inclination) * np.sin(-P.azimuth), np.cos(P.inclination)])
     Np = R.T @ N

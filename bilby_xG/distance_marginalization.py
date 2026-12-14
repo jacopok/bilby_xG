@@ -23,9 +23,9 @@ window maps to ln d), and the two sides of the window. The peak is resolved
 however narrow it is, and so is the prior's d^2-like growth. About 220
 evaluations of the prior density per likelihood call (~0.2 ms). Against
 adaptive quadrature: within 1e-8 for a smooth prior, ~2e-5 for bilby's
-cosmological priors (their density is interpolated, with kinks); on the
-ET-Delta v70 replication (SNR ~500) within 1e-8 of a brute-force distance
-integral of the likelihood, where bilby's table is off by -0.4 to +1.6.
+cosmological priors (their density is interpolated, with kinks); for an
+ET-Delta BNS at SNR ~500, within 1e-8 of a brute-force distance integral of
+the likelihood, where bilby's table is off by -0.4 to +1.6.
 """
 
 import numpy as np

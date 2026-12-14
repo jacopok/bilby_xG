@@ -3,7 +3,7 @@
 """Batched (vectorised) evaluation of the mode-by-mode relative-binning
 likelihood, for samplers that propose many points at once (e.g. nessai).
 
-Prototype. :class:`BatchedRelativeBinningLikelihood` wraps an existing
+:class:`BatchedRelativeBinningLikelihood` wraps an existing
 :class:`~bilby_xG.likelihood.RelativeBinningGravitationalWaveTransientNextGenerationModebyMode`
 built with :func:`~bilby_xG.source.mlgw_bns_individual_modes` or
 :func:`~bilby_xG.source.mlgw_bns_precessing_individual_modes` (either
@@ -18,15 +18,16 @@ through its public batched interface
 batch, the frequency-dependent detector response and the summary-data
 contraction.
 
-Scope of the prototype: general relativity only (no ``vG`` / ``(a, A)``),
+Scope: general relativity only (no ``vG`` / ``(a, A)``),
 no distance/phase/time marginalisation, ``reference_frame="sky"`` with
 geocentre time (``geocent_time``, or ``geocent_time_offset`` from
 ``time_origin``, see :func:`bilby_xG.conversion.time_after`). The detector
 motion (:mod:`bilby_xG.motion`) is evaluated on the ephemeris tabulated over
-the data segment, in the axes of date at its start. The JAX surrogate agrees with the numpy one only to the
-rounding of its kernel-ridge regressors (see :mod:`mlgw_bns.batched`); see
-``benchmarks/et_mlgw_bns_batched.py`` (branch archive/xg_pe-2026-12-12) for the resulting log-likelihood
-differences and the speed-up.
+the data segment, in the axes of date at its start. The JAX surrogate
+agrees with the numpy one only to the rounding of its kernel-ridge
+regressors (see :mod:`mlgw_bns.batched`); see
+``benchmarks/et_mlgw_bns_batched.py`` (branch archive/xg_pe-2026-12-12)
+for the resulting log-likelihood differences and the speed-up.
 
 :class:`BatchedBilbyModel` and :class:`BatchedNessai` connect it to nessai:
 pass ``sampler="batched_nessai"`` to :func:`bilby.run_sampler` (a
@@ -92,8 +93,8 @@ def mlgw_bns_precessing_jax_modes(mode_array, frequencies, waveform_arguments, t
     ``modes(p) -> ((coprecessing, c_plus, c_cross), time_to_merger)``
     (``plus = c_plus * coprecessing``); ``time_to_merger`` is None if mlgw_bns
     does not give it (:func:`bilby_xG.source.mlgw_bns_has_precessing_times`).
-    The arrays are each of shape ``(n, n_modes, n_freqs)``, with ``p`` a dict of arrays of shape ``(n,)``: ``q >= 1``,
-    ``lambda_1``, ``lambda_2``, ``total_mass``, ``distance`` and the LVK
+    The arrays are each of shape ``(n, n_modes, n_freqs)``, with ``p`` a
+    dict of arrays of shape ``(n,)``: ``q >= 1``, ``lambda_1``, ``lambda_2``, ``total_mass``, ``distance`` and the LVK
     spins ``a_1, a_2, tilt_1, tilt_2, phi_12, phi_jl, theta_jn, phase``. The
     same per-mode polarisations as
     :func:`bilby_xG.source.mlgw_bns_precessing_individual_modes` with the

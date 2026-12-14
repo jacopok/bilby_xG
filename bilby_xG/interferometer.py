@@ -149,26 +149,14 @@ class Interferometer(_Interferometer):
     def optimal_snr_squared(self, signal, max_bins=2 ** 20):
         """Approximate optimal SNR^2 via strided frequency-bin decimation.
 
-        ``signal`` and this interferometer's PSD/frequency arrays are
-        full-band (``duration * sampling_frequency`` bins -- O(1e8) at ET's
-        low ``minimum_frequency``, ~GB-scale per array). The upstream
-        implementation (``bilby.gw.detector.interferometer.Interferometer``)
-        boolean-masks and squares full-size copies internally, multiplying
-        peak transient memory several-fold over the persistent per-detector
-        arrays already held; on this codebase's low-``minimum_frequency``
-        runs that is enough to OOM a memory-constrained host (observed:
-        killed mid-way through the injected-SNR log lines on a 3-detector ET
-        triangle at minimum_frequency=3Hz). This method is only used for
-        logging/diagnostics, not the likelihood -- the relative-binning
-        likelihood computes its own reduced-data SNR -- so it is safe to
-        approximate: |h(f)|^2/S_n(f) varies smoothly with frequency (unlike
-        the oscillatory complex waveform itself), so summing over a strided
-        subset of frequency bins and rescaling by the stride gives an SNR
-        accurate to well under a percent while only ever operating on
-        decimated-size arrays (all indexing below is done after striding, so
-        no full-size copy is ever materialized). Falls back to the exact
-        upstream computation when the unmasked band is already small enough
-        that decimation isn't needed.
+        bilby's version masks and squares full-band copies (O(1e8) samples
+        at ET's low ``minimum_frequency``), several GB of transient memory.
+        This one is for logging and diagnostics only (the relative-binning
+        likelihood computes its own SNR): |h|^2 / S_n varies smoothly with
+        frequency, so the sum over every ``stride``-th sample of the grid in
+        the band, times the stride, is accurate to well under a percent, and
+        no full-band copy is made. Exact (bilby's) when the band has fewer
+        than ``2 * max_bins`` samples.
         """
         mask = self.strain_data.frequency_mask
         n_unmasked = int(np.count_nonzero(mask))

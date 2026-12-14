@@ -330,8 +330,7 @@ class Center:
 
     @classmethod
     def fixed(cls, position, velocity=None):
-        """A fixed barycentric position (m, ICRS axes), as the center of
-        the lgwa-response likelihood."""
+        """A fixed barycentric position (m, ICRS axes)."""
         return cls(position=position, label="fixed", velocity=velocity)
 
     def moving(self, velocity):

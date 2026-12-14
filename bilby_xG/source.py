@@ -437,7 +437,7 @@ def lal_binary_black_hole_individual_modes(
 
     return_dict = {}
     mode_array = waveform_kwargs['mode_array']
-    # every |m| present, (2, 1) included (a fixed [2, 3, 4] dropped it)
+    # every |m| present, (2, 1) included
     for m_ in sorted({abs(int(mode[-1])) for mode in mode_array}):
         waveform_kwargs['mode_array'] = [
             mode for mode in mode_array if np.abs(mode[-1]) == m_]
@@ -457,9 +457,8 @@ PHASE_HARMONIC_MODES = {
     "IMRPhenomXPHM": ((2, 2), (2, 1), (3, 3), (3, 2), (4, 4)),
     "IMRPhenomXHM": ((2, 2), (2, 1), (3, 3), (3, 2), (4, 4)),
 }
-#: approximants with the (2, 2) mode only (a single harmonic, |m| = 2)
-#: the (2, 2) coprecessing mode only (twisted or not): a single harmonic. The
-#: tidal ones checked (LAL 6.2.1, a precessing GW170817-like point, 128 s at
+#: approximants with the (2, 2) coprecessing mode only (twisted or not): a
+#: single harmonic, |m| = 2. The tidal ones checked (LAL 6.2.1, a precessing GW170817-like point, 128 s at
 #: 4096 Hz): exp(2 i phase) to 1e-12
 SINGLE_HARMONIC_APPROXIMANTS = (
     "IMRPhenomXAS", "IMRPhenomXP", "IMRPhenomD", "IMRPhenomPv2",
@@ -508,9 +507,9 @@ def lal_binary_black_hole_phase_harmonics(
     the full strain by 4e-7): there, every group is computed with the top
     |m| group's modes added, and that group, computed alone, is subtracted.
     The groups then sum to the full strain to 2e-16 (GW250114-like point,
-    version 320), at ~3x the cost of one full call. LAL options go as waveform arguments
-    named after LALSimulation's ``SimInspiralWaveformParamsInsert<Name>``
-    setters, or as a ``lal_options`` dict of them; each call gets a fresh
+    version 320), at ~3x the cost of one full call. LAL options go as
+    waveform arguments named after LALSimulation's
+    ``SimInspiralWaveformParamsInsert<Name>`` setters, or as a ``lal_options`` dict of them; each call gets a fresh
     ``lal.Dict`` (a ``lal_waveform_dictionary`` is refused: the ModeArray
     would be written into it).
 
@@ -1386,16 +1385,8 @@ def binary_neutron_star_individual_modes_frequency_sequence(
     frequency_sequence`: a BNS waveform evaluated only at specified
     frequency points, with strain values for individual modes (see that
     function's docstring for the shared ``kwargs``, in particular
-    ``frequencies`` and ``mode_array``). Needed for the same reason
-    :func:`binary_neutron_star_frequency_sequence` exists alongside
-    :func:`binary_black_hole_individual_modes_frequency_sequence` -- the
-    latter hardcodes ``lambda_1=lambda_2=0.0`` and passes any ``lambda_1``/
-    ``lambda_2`` a caller supplies straight through into ``**kwargs``, which
-    collides with that hardcoded value and raises ``TypeError: ... multiple
-    values for keyword argument 'lambda_1'`` -- rather than silently
-    dropping tides, it simply cannot be used for a BNS mode-by-mode chunked/
-    frequency-sequence evaluation (e.g. a chunked injection or relative-
-    binning fiducial waveform) at all.
+    ``frequencies`` and ``mode_array``). The black-hole version fixes
+    ``lambda_1 = lambda_2 = 0`` and cannot take tides.
 
     Returns
     =======
@@ -2310,10 +2301,7 @@ def mlgw_bns_precessing_individual_modes(frequency_array, M, q, a_1, a_2, tilt_1
     since mlgw_bns 2.0 (its changelog: "The sign of ``hx``"), as the aligned
     :func:`mlgw_bns_individual_modes`: the polarisations agree with
     IMRPhenomXP_NRTidalv2's in the same parameters (and, with the spins
-    along L, with the aligned source's). Before, this source negated ``hx``
-    to undo mlgw_bns 1's sign, which mlgw_bns 2 had already fixed: the
-    waveform was the binary's mirror image (``theta_jn -> pi - theta_jn``
-    for aligned spins), and a posterior on data had ``theta_jn`` mirrored.
+    along L, with the aligned source's).
 
     Evaluated on the ``frequency_bin_edges`` waveform argument when given,
     otherwise on ``frequency_array``; zero below ``minimum_frequency``

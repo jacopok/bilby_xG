@@ -3,22 +3,12 @@
 """A :class:`~bilby.gw.WaveformGenerator` that never caches an unused time
 array.
 
-bilby's own ``WaveformGenerator.frequency_domain_strain`` always evaluates
-``self.time_array`` as an argument expression before calling
-``_calculate_strain`` -- Python evaluates keyword-argument expressions
-before the call itself -- even when only a ``frequency_domain_source_model``
-is set (``time_domain_source_model=None``, the case for every source model
-bilby_xG uses). ``_calculate_strain`` takes its ``model is not None`` branch
-in that case and never actually reads ``transformed_model_data_points``, so
-the access is pure waste: it triggers ``time_array``'s lazy full-band
-(``duration * sampling_frequency``-sized) computation and caches it for the
-lifetime of the object, for a value that is never used. At ET's low
-minimum_frequency that is a ~2GB dead allocation per waveform generator,
-picked up by every ``pickle.dump`` of anything holding one (a
-relative-binning likelihood's ``.pickle`` on disk, a sampler's worker-pool
-``initargs``) for no benefit. :meth:`time_domain_strain` has the same issue
-in reverse (evaluates ``frequency_array`` unconditionally) -- overridden
-symmetrically even though bilby_xG never calls it.
+bilby's ``WaveformGenerator.frequency_domain_strain`` passes
+``self.time_array`` to ``_calculate_strain``, which does not read it when a
+``frequency_domain_source_model`` is set; the access alone builds and caches
+the full-band time array (~2 GB at ET's low minimum frequency), which every
+pickle of the generator then carries. Here it is not built, nor, in
+:meth:`time_domain_strain`, the frequency array.
 """
 import numpy as np
 from bilby.core import utils
@@ -44,15 +34,10 @@ class WaveformGenerator(_WaveformGenerator):
     def __getstate__(self):
         """Don't pickle the full-band frequency/time arrays.
 
-        Both are pure functions of ``duration``/``sampling_frequency``/
-        ``start_time`` (unlike, say, an interferometer's actual strain data)
-        -- ``bilby.core.series.CoupledTimeAndFrequencySeries`` regenerates
-        either lazily and cheaply (one ``create_frequency_series``/
-        ``create_time_series`` call, no LAL/model evaluation involved) the
-        next time it's accessed, so there's nothing to lose by dropping them
-        before pickling instead of embedding ~1-2GB of derived data that
-        this codebase's low-minimum_frequency runs would otherwise carry in
-        every ``.pickle`` on disk and every sampler worker-pool ``initargs``.
+        Both are functions of ``duration``, ``sampling_frequency`` and
+        ``start_time``, which bilby's ``CoupledTimeAndFrequencySeries``
+        regenerates on the next access (~1-2 GB each at a low minimum
+        frequency, otherwise carried by every pickle and worker pool).
         """
         state = self.__dict__.copy()
         taf = state.get("_times_and_frequencies")

@@ -420,10 +420,9 @@ class GravitationalWaveTransientNextGeneration(
         interferometer: bilby.gw.detector.Interferometer
             Interferometer to compute the response with respect to.
         parameters: dict, optional
-            Parameters to project with; current bilby core's
-            GravitationalWaveTransient.calculate_snrs passes this explicitly
-            (its own ``_compute_full_waveform`` takes the same kwarg). Falls
-            back to ``self.parameters`` when not given, as before.
+            Parameters to project with, as bilby's
+            GravitationalWaveTransient.calculate_snrs passes them; falls
+            back to ``self.parameters`` when not given.
         """
         frequencies = interferometer.frequency_array
         idxs_above_minimum_frequency = frequencies > \
@@ -1244,8 +1243,7 @@ class RelativeBinningGravitationalWaveTransientNextGenerationModebyMode(
         (default ``FIDUCIAL_BIN_FALL``) of its largest value at the bin's edges
         and centre, for any detector and mode: there h / h0 is not linear in the
         bin and, for a template which does not fall off with the fiducial, blows
-        up (ln L ~ -1e9 at the band's top for IMRPhenomPv2_NRTidal on GW170817
-        before the drop-off edges). Bins above a mode's drop-off are not checked."""
+        up. Bins above a mode's drop-off are not checked."""
         fall = FIDUCIAL_BIN_FALL if fall is None else fall
         if self.legacy:
             return
@@ -1615,7 +1613,7 @@ class RelativeBinningGravitationalWaveTransientNextGenerationModebyMode(
         samples, except that a group of one bin wider than that comes as
         several pieces of it (consecutive, in order), whose contributions
         the summary data add up: memory stays bounded however long the
-        signal, and a bin within a chunk is computed as before."""
+        signal."""
         size = self.summary_data_chunk_size
         for start, end in self._bin_chunks(masked_bin_inds, first, last):
             lo, hi = int(masked_bin_inds[start]), int(masked_bin_inds[end])
@@ -1981,17 +1979,13 @@ class RelativeBinningGravitationalWaveTransientNextGenerationModebyMode(
         same band (and no notches) walk the chunks together, so that each
         chunk's source evaluations serve all of them.
 
-        The actual (injected/real) strain data is also read in chunks,
-        straight off a disk-backed memory-mapped copy
-        (:meth:`bilby_xG.interferometer.Interferometer.offload_frequency_domain_strain`)
-        rather than through the ``frequency_domain_strain``/
-        ``power_spectral_density_array`` properties -- those recompute and
-        boolean-mask a full-band array (O(1e8) bins) on every access, which
-        is expensive both in itself and because it is done on top of the
-        persistent full-band arrays already held per detector. The PSD is
-        cheap to regenerate from the PSD file, so it is simply recomputed at
-        each chunk's (small) frequency sub-array instead of being cached at
-        full band.
+        The strain data are also read in chunks, from a disk-backed
+        memory-mapped copy
+        (:meth:`bilby_xG.interferometer.Interferometer.offload_frequency_domain_strain`),
+        not through the ``frequency_domain_strain`` and
+        ``power_spectral_density_array`` properties, which mask a full-band
+        array (O(1e8) samples) on every access; the PSD is evaluated at each
+        chunk's frequencies.
 
         With ``self.injection`` (an injection as summary data) the strain is
         instead the injected signal, evaluated per chunk, and each bin's
@@ -2233,21 +2227,10 @@ class RelativeBinningGravitationalWaveTransientNextGenerationModebyMode(
         """Reconstruct the full-resolution waveform ratio (only needed for
         time marginalisation's FFT, ``calculate_snrs``).
 
-        Everything but the final scatter back to full band is done over
-        ``interferometer.frequency_mask`` (the in-band subset) rather than
-        the raw ``interferometer.frequency_array`` -- mirrors
-        :meth:`compute_summary_data`'s ``masked_bin_inds`` remap, needed so
-        ``self.bin_inds`` (built from the full-band array in
-        :meth:`setup_bins`) isn't used to index a differently-sized array.
-        The FFT downstream still needs a full-band, zero-outside-band array
-        aligned with ``interferometer.frequency_domain_strain`` /
-        ``power_spectral_density_array``, so that scatter still happens --
-        this only avoids holding ``2 + 3 * len(mode_array)`` full-band
-        buffers (a real cost once ``minimum_frequency`` is high enough that
-        the masked band is meaningfully smaller than the full one; at a low
-        ``minimum_frequency`` relative to ``maximum_frequency`` the two are
-        close in size and the saving is small, but this is still the
-        correct thing to index against).
+        The ratio is built over ``interferometer.frequency_mask`` (the
+        in-band samples, which the bins index, as in
+        :meth:`compute_summary_data`) and only then scattered into a
+        full-band array, zero outside the band, as the FFT needs.
         """
         r0, r1 = self.compute_waveform_ratio_per_interferometer(
             signal_polarizations, interferometer, parameters=parameters)

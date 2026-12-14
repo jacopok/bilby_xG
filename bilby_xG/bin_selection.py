@@ -588,7 +588,7 @@ def select_relative_binning_bins(
         maximum_frequency) returning them, called with the final band}
         evaluated in the diagnostics too (e.g. the closed-form epsilon bins).
     npool: int
-        Worker processes (fork) for the training-point search.
+        Worker processes (spawned) for the training-point search.
     outdir: str, optional
         Where the bin edges, a JSON summary and the summary plots are written.
     second_order: bool
