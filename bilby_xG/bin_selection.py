@@ -406,7 +406,7 @@ class PointFinder:
         return 1 - float(np.real(self.model.inner(self.model.d, h))) / np.sqrt(
             self.model.norm_d * float(np.real(self.model.inner(h, h))))
 
-    def align(self, params, h, delta):
+    def align(self, params, delta):
         """params and strain with ``phase`` shifted so that the waveform is
         the phase-maximized one; the sign relating ``phase`` to the mode
         rotation is chosen by the better match."""
@@ -425,15 +425,14 @@ class PointFinder:
         def mismatch(beta):
             h = self.projector.project(self.combine(draw, beta), self.model.freqs)
             m, delta = self.phase_maximized(h)
-            cache[beta] = (delta, h)
+            cache[beta] = delta
             return m
 
         found = self._first_crossing(mismatch, target_mismatch, tolerance)
         if found is None:
             return None
         beta, m = found
-        delta, h = cache[beta]
-        params, h = self.align(self.combine(draw, beta), h, delta)
+        params, h = self.align(self.combine(draw, beta), cache[beta])
         return dict(beta=float(beta), mismatch=float(m), parameters=params), h
 
     def at_delta_log_likelihood(self, draw, target, tolerance=0.01):
@@ -491,7 +490,7 @@ class PointFinder:
         h = self.projector.project(params, self.model.freqs)
         if aligned:
             _, delta = self.phase_maximized(h)
-            params, h = self.align(params, h, delta)
+            params, h = self.align(params, delta)
         return params, h
 
 

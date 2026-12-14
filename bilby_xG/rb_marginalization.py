@@ -1077,17 +1077,11 @@ class BatchedRelativeBinningMarginalization(BatchedRelativeBinningLikelihood):
         return [PointData(m.ms, m.sign, m.f_edges, G[i], H0[i], Cp[i], Cm[i], m.widths,
                           t_project=inputs["t_project"][i]) for i in range(size)]
 
-    #: for profiling: stop after "coefficients", "search" or "newton" (the
-    #: returned value is then not the marginal)
-    _profile_stage = None
-
     def _marginal(self, G, H0, H_at, t_project, arrays):
         import jax
         import jax.numpy as jnp
         from jax.scipy.special import logsumexp as jlogsumexp
 
-        if self._profile_stage == "coefficients":
-            return jnp.real(jnp.sum(G) + jnp.trace(H0) + jnp.trace(H_at(0.0)))
         m = self.marginal
         f, ms = arrays["f_edges"], arrays["ms"]
         sm = self.sign * ms
@@ -1124,8 +1118,6 @@ class BatchedRelativeBinningMarginalization(BatchedRelativeBinningLikelihood):
             j = jnp.argmax(jnp.abs(jnp.sum(jnp.stack(rows), axis=1)))
             centre = centre - step + step / 4 * j
             step = step / 4
-        if self._profile_stage == "search":
-            return centre
         z_c = g_dom @ jnp.exp(twopif * centre)
         M = ms[dominant]
 
@@ -1177,8 +1169,6 @@ class BatchedRelativeBinningMarginalization(BatchedRelativeBinningLikelihood):
         phase_0 = jnp.angle(z_c) / (self.sign * M)
         # both candidates at once: (tau, phase, Hessian, ln L, u, a, b)
         both = jax.vmap(newton)(jnp.stack([phase_0, phase_0 + twopi / M]))
-        if self._profile_stage == "newton":
-            return jnp.sum(both[3])
         first = both[3][0] >= both[3][1]
         pick = jnp.where(first, 0, 1)
         best = jax.tree_util.tree_map(lambda x: x[pick], both)

@@ -36,7 +36,7 @@ import math
 
 import numpy as np
 from bilby.core.likelihood import Likelihood
-from bilby.core.utils import logger, speed_of_light
+from bilby.core.utils import speed_of_light
 from bilby_cython.geometry import greenwich_mean_sidereal_time
 
 from .conversion import time_after

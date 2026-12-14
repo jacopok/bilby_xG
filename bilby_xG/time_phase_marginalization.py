@@ -636,10 +636,6 @@ class TimePhaseGrid:
         return self._held()[3]
 
     @property
-    def cell_bound(self):
-        return self._held()[4]
-
-    @property
     def cell_ln_mass(self):
         """The held cells' ln masses (distance marginalisation), on
         Gauss-Legendre nodes in u shared by the cells (computed on first
@@ -728,10 +724,6 @@ class TimePhaseGrid:
                 best, tau, phase = cells[j], self.taus[row], self.phases[j[1]]
                 lnl = cells[j] - self.ln_w[row]
         return float(tau), float(phase), 1.0, float(lnl)
-
-    def best_tau(self):
-        """The tau of the best cell."""
-        return self.best()[0]
 
     def log_marginal(self):
         if self.distance is None:
@@ -1077,7 +1069,6 @@ class TimePhaseMarginalization:
         f_rms = np.sqrt(f2 / norm) if norm > 0 else 1.0
         data = HarmonicData(ms, self._harmonic_sign, x, first, self._delta_f, H, f_rms,
                             offset=t_centre - self._t_mid, dd=self._data_norm)
-        data.t_centre = t_centre
         return data, parameters, polarizations
 
     def _data_terms(self, interferometer):

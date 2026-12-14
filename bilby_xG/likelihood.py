@@ -1779,7 +1779,7 @@ class RelativeBinningGravitationalWaveTransientNextGenerationModebyMode(
         # split at them (smooth pieces)
         table = getattr(d.psd_model, "frequency_array", None)
         knots = np.empty(0) if table is None else np.asarray(table, dtype=float)
-        wanted = self._quadrature_nodes(inds, d.duration)
+        wanted = self._quadrature_nodes()
         samples = np.diff(inds)
         # (counted first: a rule is only built where it is used)
         nodes = np.array([
@@ -1826,7 +1826,7 @@ class RelativeBinningGravitationalWaveTransientNextGenerationModebyMode(
                     "summed exactly")
         return pieces
 
-    def _quadrature_nodes(self, masked_bin_inds, duration):
+    def _quadrature_nodes(self):
         """Gauss-Legendre nodes per bin for the summary data's integrands:
         products of the fiducial modes (and the signal), whose phases differ
         by at most 2 pi dt per Hz, dt the spread of the modes' times to
