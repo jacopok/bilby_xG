@@ -458,8 +458,8 @@ PHASE_HARMONIC_MODES = {
     "IMRPhenomXHM": ((2, 2), (2, 1), (3, 3), (3, 2), (4, 4)),
 }
 #: approximants with the (2, 2) coprecessing mode only (twisted or not): a
-#: single harmonic, |m| = 2. The tidal ones checked (LAL 6.2.1, a precessing GW170817-like point, 128 s at
-#: 4096 Hz): exp(2 i phase) to 1e-12
+#: single harmonic, |m| = 2. The tidal ones checked (LAL 6.2.1, a precessing
+#: GW170817-like point, 128 s at 4096 Hz): exp(2 i phase) to 1e-12
 SINGLE_HARMONIC_APPROXIMANTS = (
     "IMRPhenomXAS", "IMRPhenomXP", "IMRPhenomD", "IMRPhenomPv2",
     "IMRPhenomPv2_NRTidal", "IMRPhenomPv2_NRTidalv2", "IMRPhenomXP_NRTidalv2",
@@ -509,8 +509,8 @@ def lal_binary_black_hole_phase_harmonics(
     The groups then sum to the full strain to 2e-16 (GW250114-like point,
     version 320), at ~3x the cost of one full call. LAL options go as
     waveform arguments named after LALSimulation's
-    ``SimInspiralWaveformParamsInsert<Name>`` setters, or as a ``lal_options`` dict of them; each call gets a fresh
-    ``lal.Dict`` (a ``lal_waveform_dictionary`` is refused: the ModeArray
+    ``SimInspiralWaveformParamsInsert<Name>`` setters, or as a
+    ``lal_options`` dict of them; each call gets a fresh ``lal.Dict`` (a ``lal_waveform_dictionary`` is refused: the ModeArray
     would be written into it).
 
     Parameters

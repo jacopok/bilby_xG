@@ -126,8 +126,8 @@ THRESHOLD = 40.0
 MIN_PHASES = 16
 #: the grids' largest sizes, reached only by templates far louder than any
 #: signal (SNR ~1e3 at the grid's scale, e.g. a waveform's numerical
-#: blow-up). Such a point's ln L is bounded by Cauchy-Schwarz (|z_m| <= sqrt(<d, d> H_mm)): below
-#: NEGLIGIBLE_LNL the bound is returned as its ln L (no sampler can tell);
+#: blow-up). Such a point's ln L is bounded by Cauchy-Schwarz
+#: (|z_m| <= sqrt(<d, d> H_mm)): below NEGLIGIBLE_LNL the bound is returned as its ln L (no sampler can tell);
 #: otherwise the grids are capped (coarser than the conditional widths)
 MAX_TIMES = 2 ** 21
 MAX_PHASES = 2 ** 13

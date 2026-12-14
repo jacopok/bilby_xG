@@ -94,10 +94,10 @@ def mlgw_bns_precessing_jax_modes(mode_array, frequencies, waveform_arguments, t
     (``plus = c_plus * coprecessing``); ``time_to_merger`` is None if mlgw_bns
     does not give it (:func:`bilby_xG.source.mlgw_bns_has_precessing_times`).
     The arrays are each of shape ``(n, n_modes, n_freqs)``, with ``p`` a
-    dict of arrays of shape ``(n,)``: ``q >= 1``, ``lambda_1``, ``lambda_2``, ``total_mass``, ``distance`` and the LVK
-    spins ``a_1, a_2, tilt_1, tilt_2, phi_12, phi_jl, theta_jn, phase``. The
-    same per-mode polarisations as
-    :func:`bilby_xG.source.mlgw_bns_precessing_individual_modes` with the
+    dict of arrays of shape ``(n,)``: ``q >= 1``, ``lambda_1``,
+    ``lambda_2``, ``total_mass``, ``distance`` and the LVK spins
+    ``a_1, a_2, tilt_1, tilt_2, phi_12, phi_jl, theta_jn, phase``. The same per-mode
+    polarisations as :func:`bilby_xG.source.mlgw_bns_precessing_individual_modes` with the
     ``waveform_arguments`` (``reference_frequency``, ``minimum_frequency``,
     ``precession_n_steps``, ``mlgw_bns_model``), including the start of the precession
     integration (up to the rounding of the surrogate's regressors). Rows
