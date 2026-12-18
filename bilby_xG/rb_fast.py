@@ -87,11 +87,13 @@ class EdgeWaveform:
     returns with ``fiducial=0`` and that mode alone in ``mode_array``.
     ``leading``: an extra first frequency for a mode's sequence (dropped
     from its output), ``{mode_key: f0 or None}``. ``anchor``: a mode ``[l,
-    m]`` added to every other mode's call and, called alone, subtracted
-    from it (IMRPhenomXPHM's SpinTaylor angles start at 2 f_min / max|m| of
-    the call's modes: with the highest |m| as anchor every mode gets the
-    angles of the call with all the modes); the anchor mode's own entry is
-    its call alone."""
+    m]`` whose negative-m partner ``[l, -m]`` is added to every other mode's
+    call (IMRPhenomXPHM's SpinTaylor angles start at 2 f_min / max|m| of the
+    call's modes: with the highest |m| as anchor every mode gets the angles
+    of the call with all the modes; the partner alone adds nothing to the
+    strain, LAL 6.2.1). This equals adding the anchor itself and subtracting
+    its call alone to 1e-14, without the subtraction. The anchor mode's own entry
+    is its call alone."""
 
     def __init__(self, waveform_arguments, edges, modes, leading=None, anchor=None):
         # kept for pickling: LAL's dicts and vectors do not pickle, and are
@@ -123,10 +125,6 @@ class EdgeWaveform:
         if anchor is not None and list(anchor) not in [list(m) for m in modes]:
             raise ValueError(f"the anchor {anchor} must be one of the modes {modes}")
         anchor_key = None if anchor is None else f"{anchor[0]},{anchor[1]}"
-        # the anchor first: the others subtract it
-        if anchor is not None:
-            modes = [list(anchor)] + [list(m) for m in modes if list(m) != list(anchor)]
-        self._order = None
         for ell, emm in modes:
             key = f"{ell},{emm}"
             d = lal.CreateDict()
@@ -143,7 +141,7 @@ class EdgeWaveform:
             mode_array = ls.SimInspiralCreateModeArray()
             ls.SimInspiralModeArrayActivateMode(mode_array, ell, emm)
             if anchor is not None and key != anchor_key:
-                ls.SimInspiralModeArrayActivateMode(mode_array, int(anchor[0]), int(anchor[1]))
+                ls.SimInspiralModeArrayActivateMode(mode_array, int(anchor[0]), -int(anchor[1]))
             ls.SimInspiralWaveformParamsInsertModeArray(d, mode_array)
             f0 = leading.get(key)
             drop = int(f0 is not None and len(edges) > 0 and edges[0] > f0)
@@ -152,12 +150,6 @@ class EdgeWaveform:
             vector.data = frequencies
             self.keys.append(key)
             self._calls.append((d, vector, drop))
-        self._anchored = anchor is not None
-        if self._anchored:
-            # back to the caller's order
-            given = [f"{l},{m}" for l, m in self._init[2]]
-            self._order = [self.keys.index(k) for k in given]
-            self.keys = given
         self._ls = ls
 
     def __call__(self, mass_1, mass_2, luminosity_distance, a_1, tilt_1, phi_12, a_2,
@@ -184,12 +176,7 @@ class EdgeWaveform:
             if not self.catch:
                 raise
             return None
-        plus, cross = np.array(plus), np.array(cross)
-        if self._anchored:
-            plus[1:] -= plus[0]
-            cross[1:] -= cross[0]
-            plus, cross = plus[self._order], cross[self._order]
-        return plus, cross
+        return np.array(plus), np.array(cross)
 
 
 class FastRelativeBinningMarginalization:

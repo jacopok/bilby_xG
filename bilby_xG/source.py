@@ -504,10 +504,13 @@ def lal_binary_black_hole_phase_harmonics(
     (PhenomXPrecVersion 310-330) the angles depend on the modes in the call
     (they are integrated from 2 f_min / max|m|: a (2, 1)-only call fails
     with fRef > that, and the (2, 2) group alone differs from its part of
-    the full strain by 4e-7): there, every group is computed with the top
-    |m| group's modes added, and that group, computed alone, is subtracted.
-    The groups then sum to the full strain to 2e-16 (GW250114-like point,
-    version 320), at ~3x the cost of one full call. LAL options go as
+    the full strain by 4e-7): there, every group is computed with the
+    negative-m modes of the top |m| group added, e.g. (4, -4). These set
+    the same max|m|, so the same angles, and (LAL 6.2.1, checked on uniform
+    grids and frequency sequences) add nothing to the strain. This matches computing each group with the whole
+    top group and subtracting that group (computed alone) to 1.4e-15, and
+    is 16-30% cheaper. The groups then sum to the full strain to 5e-16
+    (version 320), at ~2-2.5x the cost of one full call. LAL options go as
     waveform arguments named after LALSimulation's
     ``SimInspiralWaveformParamsInsert<Name>`` setters, or as a
     ``lal_options`` dict of them; each call gets a fresh ``lal.Dict`` (a ``lal_waveform_dictionary`` is refused: the ModeArray
@@ -581,28 +584,21 @@ def lal_binary_black_hole_phase_harmonics(
             **waveform_kwargs)
 
     out = {}
-    anchor = None
+    dummy = []
     if mode_array is not None and len(groups) > 1 and _spin_taylor_angles(approximant, lal_dict()):
-        # SpinTaylor angles depend on the modes in the call (they start at
-        # 2 f_min / max|m|): every group is computed with the top |m| group's
-        # modes in it, and that group, computed alone, subtracted
+        # SpinTaylor angles depend on max|m| in the call (they start at
+        # 2 f_min / max|m|): every other group gets the top group's
+        # negative-m modes, which fix max|m| and contribute no strain
         top = max(groups)
-        anchor = call(groups[top])
-        if anchor is None:
-            return None
-        out[str(top)] = anchor
+        dummy = sorted({(ell, -top) for ell, _ in groups[top]})
+        dummy = [[ell, m] for ell, m in dummy]
     for m_, group in sorted(groups.items()):
-        if anchor is not None:
-            if str(m_) in out:
-                continue
-            pols = call(group + groups[max(groups)])
-            if pols is None:
-                return None
-            pols = {k: pols[k] - anchor[k] for k in pols}
-        else:
-            pols = call(group)
-            if pols is None:
-                return None
+        modes = group
+        if dummy and m_ != max(groups):
+            modes = group + dummy
+        pols = call(modes)
+        if pols is None:
+            return None
         out[str(m_)] = pols
     return dict(sorted(out.items(), key=lambda kv: int(kv[0])))
 
