@@ -115,6 +115,7 @@ from bilby.gw.likelihood import GravitationalWaveTransient
 from bilby.gw.likelihood.base import _fallback_to_parameters
 
 from . import distance_marginalization as dm
+from .distance_table import DistanceTable, shared_table  # noqa: F401
 from .likelihood import GravitationalWaveTransientNextGeneration
 
 #: steps of the grids: the conditional widths over this
@@ -332,7 +333,7 @@ class DistancePrior:
     """The distance prior of the marginalisation, in u = d_ref / d, and the
     integrals over it of exp(u a - u^2 b / 2)."""
 
-    def __init__(self, prior, d_ref):
+    def __init__(self, prior, d_ref, table=False):
         self.prior = prior
         self.d_ref = float(d_ref)
         self.d_min, self.d_max = float(prior.minimum), float(prior.maximum)
@@ -340,6 +341,18 @@ class DistancePrior:
             raise ValueError("distance marginalisation needs a distance prior on "
                              "0 < d_min < d < d_max < inf")
         self.u_min, self.u_max = self.d_ref / self.d_max, self.d_ref / self.d_min
+        self.use_table = bool(table)
+        self._table = None
+
+    @property
+    def table(self):
+        """The run's :class:`bilby_xG.distance_table.DistanceTable` (built
+        on first use), or None when ``use_table`` is off."""
+        if not self.__dict__.get("use_table", False):
+            return None
+        if self.__dict__.get("_table") is None:
+            self._table = shared_table(self.d_ref, self.prior)
+        return self._table
 
     def ln_prior(self, d):
         return self.prior.ln_prob(d)
@@ -558,7 +571,9 @@ class TimePhaseGrid:
         if "_nodes" not in self.__dict__:
             stats = self._distance_stats()
             self.u_nodes, ln_q = self.distance.nodes(stats["lo"], stats["hi"], stats["sigma"])
-            self._nodes = (ln_q, self._mass_table(ln_q, stats["a_lo"], stats["a_hi"], stats["n"]))
+            table = None if self.distance.table is not None else \
+                self._mass_table(ln_q, stats["a_lo"], stats["a_hi"], stats["n"])
+            self._nodes = (ln_q, table)
         return self._nodes
 
     def _mass_table(self, ln_q, lo, hi, n_cells):
@@ -602,8 +617,30 @@ class TimePhaseGrid:
         out += f0
         return out
 
+    def _run_rows(self):
+        """The run's distance table interpolated to this grid's phases (None
+        without one)."""
+        if "_run_rows_cache" not in self.__dict__:
+            table = self.distance.table
+            if table is None:
+                self._run_rows_cache = None
+            else:
+                stats = self._distance_stats()
+                self._run_rows_cache = table.rows(self.hh, stats["a_lo"], stats["a_hi"])
+        return self._run_rows_cache
+
     def _distance_masses(self, row, col, a):
-        """The cells' ln masses (+ ln w), on the shared nodes."""
+        """The cells' ln masses (+ ln w): from the run's distance table where
+        it holds, else on the shared nodes."""
+        rows = self._run_rows()
+        if rows is not None:
+            mass, held = self.distance.table.lookup(rows, a, col)
+            if not held.all():
+                out = ~held
+                self.n_exact = getattr(self, "n_exact", 0) + int(out.sum())
+                mass[out] = self._node_sums(a[out], self.hh[col[out]],
+                                            self._distance_nodes()[0])[0]
+            return mass + self.ln_w[self.keep[row]]
         ln_q, table = self._distance_nodes()
         if table is not None:
             mass = self._table_lookup(table, a, col)
@@ -847,7 +884,7 @@ class TimePhaseMarginalization:
                  oversample_phase=OVERSAMPLE_PHASE, threshold=THRESHOLD,
                  check_harmonics=None, distance_marginalization=False,
                  projection_time=None, distance_reference=None, projection_point=None,
-                 **kwargs):
+                 distance_table=False, **kwargs):
         for key in ("time_marginalization", "phase_marginalization",
                     "calibration_marginalization", "distance_marginalization_lookup_table"):
             if kwargs.pop(key, None) and key == "calibration_marginalization":
@@ -894,7 +931,7 @@ class TimePhaseMarginalization:
                 raise ValueError("distance marginalisation needs a prior on luminosity_distance")
             d_ref = (float(distance_prior.rescale(0.5)) if distance_reference is None
                      else float(distance_reference))
-            self._distance = DistancePrior(distance_prior, d_ref)
+            self._distance = DistancePrior(distance_prior, d_ref, table=distance_table)
 
         priors[self._time_key] = self._t_mid
         priors["phase"] = 0.0
