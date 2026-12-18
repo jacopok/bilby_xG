@@ -226,7 +226,8 @@ class Interferometer(_Interferometer):
         """
         state = self.__dict__.copy()
         strain = state["strain_data"].__dict__.get("_frequency_domain_strain")
-        if isinstance(strain, np.memmap):
+        # (a memmap without a file, e.g. a ufunc's output, pickles as an array)
+        if isinstance(strain, np.memmap) and strain.filename is not None:
             state = dict(state)
             state["strain_data"] = state["strain_data"].__class__.__new__(
                 state["strain_data"].__class__)
