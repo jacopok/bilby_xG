@@ -539,7 +539,8 @@ def test_projection_point_with_a_detector_time_reference():
 
 def _scaled(data, k):
     return tpm.HarmonicData(data.ms, data.sign, k * data.x, data.first, data.delta_f,
-                            k ** 2 * data.H, data.f_rms, data.offset, dd=data.dd)
+                            k ** 2 * data.H, data.f_rms, data.offset, dd=data.dd,
+                            shifted=data.shifted)
 
 
 def test_absurdly_loud_template_is_negligible(setup, distance_setup):

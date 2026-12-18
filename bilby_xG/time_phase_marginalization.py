@@ -162,6 +162,12 @@ DISTANCE_CACHE_CELLS = 2 ** 19
 #: z_m(tau) is computed in chunks of at most this many taus (the chirp-z
 #: transform's work arrays are ~3 n_m (n_f + TIME_CHUNK) complex numbers)
 TIME_CHUNK = 2 ** 16
+# the detectors' response (delay and calibration) computed directly on the
+# band's slices the waveform covers, the projection's offset in its delay,
+# for bilby's own Interferometer with no or spline calibration (else, or
+# False, through bilby's get_detector_response on the whole array): the
+# same to rounding, ~3x quicker over a whole band
+FAST_RESPONSE = True
 #: project again at the best cell when it is this far (s) from the projection
 #: time and its ln L is over RECENTRE_LNL (the delays' drift costs ~1e-3 nats
 #: 50 ms away at SNR ~30, nothing for a point the data do not favour, whose
@@ -248,12 +254,15 @@ class HarmonicData:
     z_m on the frequency indices ``first``..``first + n``, ``H``, the
     harmonics ``ms`` with the sign, and the widths' moments. The harmonics
     are projected at ``offset`` (s) from the window's centre; every tau here
-    is from the window's centre."""
+    is from the window's centre. ``shifted``: x already holds the offset's
+    phase exp(2 pi i f offset) (z_m(tau) is then sum_f x e^{-2 pi i f tau})."""
 
-    def __init__(self, ms, sign, x, first, delta_f, H, f_rms, offset=0.0, dd=np.inf):
+    def __init__(self, ms, sign, x, first, delta_f, H, f_rms, offset=0.0, dd=np.inf,
+                 shifted=False):
         self.ms, self.sign, self.x, self.first, self.delta_f = ms, sign, x, first, delta_f
         self.dd = float(dd)
         self.H, self.f_rms, self.offset = H, f_rms, float(offset)
+        self.shifted = bool(shifted)
         self.rho = float(np.sqrt(max(np.trace(H).real, 0.0)))
         power = np.diag(H).real
         self.m_rms = float(np.sqrt(np.sum(ms ** 2 * power) / max(np.sum(power), 1e-300)))
@@ -264,7 +273,7 @@ class HarmonicData:
         of at most TIME_CHUNK taus (a chunk's start goes into x as a phase
         too, so one transform serves every chunk)."""
         x = self.x
-        if self.offset:
+        if self.offset and not self.shifted:
             f = (self.first + np.arange(x.shape[1])) * self.delta_f
             x = x * np.exp(2j * np.pi * f * self.offset)
         n = int(n)
@@ -286,7 +295,7 @@ class HarmonicData:
 
     def z_at(self, taus, block=64):
         """z_m(tau) by direct sums (n_m, len(taus))."""
-        taus = np.atleast_1d(taus) - self.offset
+        taus = np.atleast_1d(taus) - (0.0 if self.shifted else self.offset)
         f = (self.first + np.arange(self.x.shape[1])) * self.delta_f
         out = np.empty((len(self.ms), len(taus)), dtype=complex)
         for i in range(0, len(taus), block):
@@ -1045,6 +1054,90 @@ class TimePhaseMarginalization:
         return np.array([c * (f_plus * polarizations[k]["plus"][index]
                               + f_cross * polarizations[k]["cross"][index]) for k in keys])
 
+    def _fast_terms(self, interferometer):
+        """The detector's terms for :meth:`_project_slice` (cached; None
+        where bilby's get_detector_response is needed: not bilby's own
+        Interferometer, a reference_time, a calibration model other than
+        none or the cubic spline, a mask with gaps, or a likelihood that
+        changes the projection): the mask's first and last + 1 indices,
+        its frequencies, and the spline's interval slices and weights there
+        (bilby's CubicSpline.get_calibration_factor, its a, b, c, d per
+        frequency, constant node indices on each interval)."""
+        cache = self.__dict__.setdefault("_fast_terms_cache", {})
+        name = interferometer.name
+        if name not in cache:
+            cache[name] = self._make_fast_terms(interferometer)
+        return cache[name]
+
+    def _make_fast_terms(self, interferometer):
+        from bilby.gw.detector import Interferometer
+        from bilby.gw.detector.calibration import CubicSpline, Recalibrate
+        cls = type(self)
+        if not (FAST_RESPONSE
+                and cls._project_harmonics is TimePhaseMarginalization._project_harmonics
+                and cls._compute_full_waveform is GravitationalWaveTransient._compute_full_waveform
+                and type(interferometer) is Interferometer
+                and getattr(interferometer, "reference_time", None) is None
+                and type(interferometer.calibration_model) in (Recalibrate, CubicSpline)):
+            return None
+        index = self._data_terms(interferometer)[0]
+        if len(index) == 0 or index[-1] - index[0] + 1 != len(index):
+            return None
+        f = interferometer.frequency_array[index]
+        model = interferometer.calibration_model
+        spline = None
+        if type(model) is CubicSpline:
+            x = (np.log10(f) - model.log_spline_points[0]) / model.delta_log_spline_points
+            previous = np.clip(np.floor(x).astype(int), a_min=0, a_max=model.n_points - 2)
+            b = x - previous
+            a = 1 - b
+            c = (a ** 3 - a) / 6
+            d = (b ** 3 - b) / 6
+            edges = np.flatnonzero(np.diff(previous)) + 1
+            starts = np.concatenate([[0], edges])
+            stops = np.concatenate([edges, [len(f)]])
+            spline = (model, [(int(previous[i]), int(i), int(j)) for i, j in zip(starts, stops)],
+                      a, b, c, d)
+        return int(index[0]), int(index[-1]) + 1, f, spline
+
+    def _project_slice(self, polarizations, keys, interferometer, parameters, lo, hi, shift):
+        """:meth:`_project_harmonics` on the frequency indices lo..hi (in the
+        detector's mask), with the response computed there directly (see
+        :meth:`_fast_terms`) and the phase exp(2 pi i f shift) in it."""
+        start, _, f_all, spline = self._fast_terms(interferometer)
+        f = f_all[lo - start:hi - start]
+        ra, dec, t, psi = (parameters["ra"], parameters["dec"], parameters["geocent_time"],
+                           parameters["psi"])
+        f_plus = interferometer.antenna_response(ra, dec, t, psi, "plus")
+        f_cross = interferometer.antenna_response(ra, dec, t, psi, "cross")
+        dt = (t - interferometer.strain_data.start_time
+              + interferometer.time_delay_from_geocenter(ra, dec, t))
+        c = np.exp(-1j * 2 * np.pi * (dt - shift) * f)
+        if spline is not None:
+            model, intervals, a, b, cc, d = spline
+            model.set_calibration_parameters(**parameters)
+            delta = []
+            for kind in ("amplitude", "phase"):
+                nodes = np.array([model.params[f"{kind}_{i}"] for i in range(model.n_points)])
+                coefficients = model.nodes_to_spline_coefficients.dot(nodes)
+                out = np.empty(len(f))
+                for i, j0, j1 in intervals:
+                    j0, j1 = max(j0, lo - start), min(j1, hi - start)
+                    if j1 <= j0:
+                        continue
+                    k = slice(j0, j1)
+                    o = slice(j0 - (lo - start), j1 - (lo - start))
+                    out[o] = (a[k] * nodes[i] + b[k] * nodes[i + 1]
+                              + cc[k] * coefficients[i] + d[k] * coefficients[i + 1])
+                delta.append(out)
+            c *= (1 + delta[0]) * (2 + 1j * delta[1]) / (2 - 1j * delta[1])
+        s = np.empty((len(keys), hi - lo), dtype=complex)
+        for i, k in enumerate(keys):
+            np.multiply(polarizations[k]["plus"][lo:hi], f_plus, out=s[i])
+            s[i] += f_cross * polarizations[k]["cross"][lo:hi]
+        s *= c
+        return s
+
     def _reference_parameters(self, parameters, t_centre):
         """``parameters`` at phase 0 and the time ``t_centre`` (of the time
         reference), in the sky frame."""
@@ -1128,6 +1221,8 @@ class TimePhaseMarginalization:
                             "(e.g. bilby_xG.source.lal_binary_black_hole_phase_harmonics)")
         keys = sorted(polarizations, key=int)
         ms = np.array([int(k) for k in keys], dtype=float)
+        if all(self._fast_terms(ifo) is not None for ifo in self.interferometers):
+            return self._harmonic_data_fast(polarizations, keys, ms, parameters, t_centre)
         nonzero = np.zeros(len(self.interferometers[0].frequency_array), dtype=bool)
         for k in keys:
             for pol in ("plus", "cross"):
@@ -1150,6 +1245,42 @@ class TimePhaseMarginalization:
         f_rms = np.sqrt(f2 / norm) if norm > 0 else 1.0
         data = HarmonicData(ms, self._harmonic_sign, x, first, self._delta_f, H, f_rms,
                             offset=t_centre - self._t_mid, dd=self._data_norm)
+        return data, parameters, polarizations
+
+    def _harmonic_data_fast(self, polarizations, keys, ms, parameters, t_centre):
+        """:meth:`harmonic_data` with the response on slices (every
+        detector's :meth:`_fast_terms`): on the waveform's support (first to
+        last nonzero frequency; zeros inside it add nothing), x holding the
+        offset's phase."""
+        first, last = self._frequency_range
+        nonzero = np.zeros(last - first, dtype=bool)
+        for k in keys:
+            for pol in ("plus", "cross"):
+                nonzero |= polarizations[k][pol][first:last] != 0
+        support = np.flatnonzero(nonzero)
+        x = np.zeros((len(keys), last - first), dtype=complex)
+        H = np.zeros((len(keys), len(keys)), dtype=complex)
+        f2 = norm = 0.0
+        offset = t_centre - self._t_mid
+        if len(support):
+            s_lo, s_hi = first + int(support[0]), first + int(support[-1]) + 1
+            for ifo in self.interferometers:
+                _, dw, w, f = self._data_terms(ifo)
+                start, stop = self._fast_terms(ifo)[:2]
+                lo, hi = max(start, s_lo), min(stop, s_hi)
+                if hi <= lo:
+                    continue
+                s = self._project_slice(polarizations, keys, ifo, parameters, lo, hi, offset)
+                k = slice(lo - start, hi - start)
+                x[:, lo - first:hi - first] += dw[k] * s
+                sw = s * w[k]
+                H += sw @ s.conj().T
+                power = np.sum(s.real ** 2 + s.imag ** 2, axis=0) * w[k]
+                f2 += np.dot(power, f[k] ** 2)
+                norm += np.sum(power)
+        f_rms = np.sqrt(f2 / norm) if norm > 0 else 1.0
+        data = HarmonicData(ms, self._harmonic_sign, x, first, self._delta_f, H, f_rms,
+                            offset=offset, dd=self._data_norm, shifted=True)
         return data, parameters, polarizations
 
     def _data_terms(self, interferometer):
@@ -1188,7 +1319,8 @@ class TimePhaseMarginalization:
     def __getstate__(self):
         parent = getattr(super(), "__getstate__", None)
         state = dict(parent() if parent is not None else self.__dict__)
-        for key in ("_data_terms_cache", "_frequency_range_cache", "_data_norm_cache"):
+        for key in ("_data_terms_cache", "_frequency_range_cache", "_data_norm_cache",
+                    "_fast_terms_cache"):
             state.pop(key, None)
         return state
 
