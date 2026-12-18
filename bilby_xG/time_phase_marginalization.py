@@ -38,7 +38,15 @@ periodic one over the phase (uniform prior):
   nats of the best cell found enter the (tau, phase) product; the bound,
   sum_m |z_m(tau)| - min_phase <h, h> / 2 (the minimum lowered by the
   Lipschitz slack of the phase grid), is rigorous, and the mass left out is
-  at most N_tau N_phase exp(-threshold) of the total.
+  at most N_tau N_phase exp(-threshold) of the total. With the distance
+  marginalised, the bound is that profile over u (above the distance
+  marginal) and the taus are left out by mass instead: from the lowest
+  bound up while the bounds of those left out sum to at most
+  MASS_TOLERANCE / 2 of a lower bound on the total (the best cell, or the
+  cells of the top taus), and the kept taus' cells under a cut that leaves
+  out at most as much again; ln L is then low by at most MASS_TOLERANCE.
+  For a weak signal (every tau within ``threshold``) this keeps a few
+  percent of the cells at a posterior point.
 
 The time shift enters as exp(-2 pi i f tau) only: the antenna patterns and
 the detectors' delays stay those at the projection time. The Earth's
@@ -122,7 +130,14 @@ from .likelihood import GravitationalWaveTransientNextGeneration
 OVERSAMPLE_TIME = 2.0
 OVERSAMPLE_PHASE = 2.0
 #: cells whose bound is this many nats below the best are left out
+#: (without distance marginalisation; with it, see MASS_TOLERANCE)
 THRESHOLD = 40.0
+#: with distance marginalisation, the taus and cells left out hold at most
+#: this fraction of the marginal, by their bounds (so ln L is low by at most
+#: this): whole taus from the lowest bound up, then the cells of the kept
+#: taus under a cut, each half of it. A weak signal's grid (every tau within
+#: THRESHOLD of the best) keeps 2-5% of its cells at a posterior point.
+MASS_TOLERANCE = 1e-6
 #: fewest phases on the grid
 MIN_PHASES = 16
 #: the grids' largest sizes, reached only by templates far louder than any
@@ -423,7 +438,7 @@ class TimePhaseGrid:
 
     def __init__(self, data, tau_lo, tau_hi, ln_time_prior, oversample_time=OVERSAMPLE_TIME,
                  oversample_phase=OVERSAMPLE_PHASE, threshold=THRESHOLD, distance=None,
-                 rho_scale=1.0):
+                 rho_scale=1.0, mass_tolerance=None):
         self.data = data
         self.ln_time_prior = ln_time_prior
         self.distance = distance
@@ -467,7 +482,12 @@ class TimePhaseGrid:
         if not np.isfinite(self.cut):  # a failed quadrature: keep every cell (exact, slower)
             logger.warning(f"non-finite best cell ({best}): no pruning")
             self.cut = -np.inf
-        self.keep = np.flatnonzero(bound >= self.cut)
+        if mass_tolerance is None:  # the module's, read now (0: THRESHOLD instead)
+            mass_tolerance = MASS_TOLERANCE
+        if distance is not None and mass_tolerance and np.isfinite(self.cut):
+            self.keep, self.cut = self._budget(bound, best, a_top, top, mass_tolerance)
+        else:
+            self.keep = np.flatnonzero(bound >= self.cut)
         # the kept taus' z: a copy if it is at most half of z, else compacted
         # in place (keep is increasing: a chunk's sources are at or after its
         # destination, and read before written)
@@ -481,6 +501,30 @@ class TimePhaseGrid:
         self.z = z
         self._stats = None
         self._cache = None
+
+    def _budget(self, bound, best, a_top, top, tolerance):
+        """The taus kept and the cells' cut (distance marginalisation): the
+        taus left out, from the lowest bound up, hold at most tolerance / 2
+        of the cells' sum (a tau's cells each at most exp(its bound)), and
+        so do the kept taus' cells under the cut. The sum is bounded below
+        by the best cell (``best``) or, with the run's distance table, by
+        the cells of the top taus."""
+        n_phase = len(self.phases)
+        ref = best
+        table = self.distance.table
+        if table is not None:
+            mass, held = table.cells(a_top.ravel(), np.tile(self.hh, len(top)))
+            if held.any():
+                mass = mass + np.repeat(self.ln_w[top], n_phase)
+                ref = max(ref, _logsumexp(mass[held]))
+        budget = ref + np.log(tolerance / 2)
+        order = np.argsort(bound)
+        total = np.logaddexp.accumulate(bound[order]) + np.log(n_phase)
+        n_drop = int(np.searchsorted(total, budget, side="right"))
+        kept = np.ones(len(bound), dtype=bool)
+        kept[order[:n_drop]] = False
+        keep = np.flatnonzero(kept)
+        return keep, float(budget - np.log(max(len(keep) * n_phase, 1)))
 
     def _bound(self, a, b):
         """The largest ln L over the distance prior for a, b (ln L itself
